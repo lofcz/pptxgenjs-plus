@@ -306,6 +306,26 @@ test('#1188: pie chart titles support italic text', async () => {
 	assert.match(title, /<a:rPr[^>]* i="1"/, 'pie title italic was not emitted')
 })
 
+test('combination charts use the label positions supported by each group', async () => {
+	const pptx = new pptxgen()
+	const group = (name: string) => [{ name, labels: ['Q1', 'Q2'], values: [6, 4] }]
+	pptx.addSlide().addChart([
+		{ type: pptx.ChartType.bar, data: group('Actual'), options: { barDir: 'col' } },
+		{ type: pptx.ChartType.line, data: group('Plan') },
+		{ type: pptx.ChartType.line, data: group('Forecast'), options: { dataLabelPosition: 'top' } },
+	], { showValue: true, dataLabelPosition: 'inEnd' })
+
+	const chart = await readChart(await writeZip(pptx))
+	const bar = chart.match(/<c:barChart>[\s\S]*?<\/c:barChart>/g) ?? []
+	const lines = chart.match(/<c:lineChart>[\s\S]*?<\/c:lineChart>/g) ?? []
+	assert.equal(bar.length, 1)
+	assert.equal(lines.length, 2)
+	assert.match(bar[0], /<c:dLblPos val="inEnd"/)
+	assert.doesNotMatch(lines[0], /<c:dLblPos/)
+	assert.match(lines[1], /<c:dLblPos val="t"/)
+	assert.doesNotMatch(lines[1], /<c:dLblPos val="inEnd"/)
+})
+
 test('#1355: a scatter chart keeps a value x-axis in a combo chart', async () => {
 	const pptx = new pptxgen()
 	pptx.addSlide().addChart([

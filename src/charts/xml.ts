@@ -17,7 +17,7 @@ import {
 	DEF_FONT_TITLE_SIZE,
 } from '../core-enums'
 import { IChartOptsLib, IOptsChartData, ISlideRelChart } from '../core-interfaces'
-import { createColorElement, encodeXmlEntities, genXmlColorSelection, getUuid, valToPts } from '../gen-utils'
+import { createColorElement, encodeXmlEntities, genXmlColorSelection, getUuid, resolveDataLabelPosition, valToPts } from '../gen-utils'
 import { makeCatAxis, makeSerAxis, makeValAxis } from './axes'
 import { genXmlTitle } from './title'
 import {
@@ -102,9 +102,10 @@ export function makeXmlCharts (rel: ISlideRelChart): string {
 	// A: Create Chart XML -----------------------------------------------------------
 	if (Array.isArray(rel.opts._type)) {
 		rel.opts._type.forEach(type => {
-			// TODO: FIXME: theres `options` on chart rels??
 			const options = { ...rel.opts, ...type.options }
-			// let options: IChartOptsLib = { type: type.type, }
+			if (options.dataLabelPosition) {
+				options.dataLabelPosition = resolveDataLabelPosition(options.dataLabelPosition, type.type, options.barGrouping) as typeof options.dataLabelPosition
+			}
 			const valAxisId = options.secondaryValAxis ? AXIS_ID_VALUE_SECONDARY : AXIS_ID_VALUE_PRIMARY
 			const catAxisId = options.secondaryCatAxis ? AXIS_ID_CATEGORY_SECONDARY : AXIS_ID_CATEGORY_PRIMARY
 			usesSecondaryValAxis = usesSecondaryValAxis || (options.secondaryValAxis ?? false)
