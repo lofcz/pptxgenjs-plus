@@ -4175,3 +4175,123 @@ test('#149: slide layout and placeholder metadata', async () => {
 		assert.ok(!xml.includes('orient=') && !xml.includes(' sz="half"') && !xml.includes('userDrawn='), `${file.name} gained placeholder metadata`)
 	}
 })
+
+test('Align: inline runs omitting options.align (including inline OMML) stay in a single paragraph', async () => {
+	const omml = '<m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath>'
+
+	const pptx = new pptxgen()
+	const slide = pptx.addSlide()
+	// Box opts.align='left' + explicit align='left' on text runs + inline OMML omitting align
+	slide.addText(
+		[
+			{ text: 'Formula: ', options: { align: 'left' } },
+			{ text: '', options: { omml } },
+			{ text: ' holds everywhere.', options: { align: 'left' } },
+		],
+		{ x: 0.5, y: 0.5, w: 6, h: 1, align: 'left' },
+	)
+	// Box opts.align='left' + centered paragraph with inline OMML omitting align
+	slide.addText(
+		[
+			{ text: 'Centered: ', options: { align: 'center' } },
+			{ text: '', options: { omml } },
+			{ text: ' end', options: { align: 'center' } },
+		],
+		{ x: 0.5, y: 2.0, w: 6, h: 1, align: 'left' },
+	)
+	// No box-level align + aligned text runs + inline OMML omitting align
+	slide.addText(
+		[
+			{ text: 'Right: ', options: { align: 'right' } },
+			{ text: '', options: { omml } },
+			{ text: ' end', options: { align: 'right' } },
+		],
+		{ x: 0.5, y: 3.5, w: 6, h: 1 },
+	)
+
+	const zip = await writeZip(pptx)
+	await assertPptxPackageContracts(zip)
+	const xml = await readPart(zip, 'ppt/slides/slide1.xml')
+	assert.doesNotThrow(() => parseXml(xml), 'slide XML must be well-formed')
+
+	const txBodies = xml.match(/<p:txBody>[\s\S]*?<\/p:txBody>/g) || []
+	assert.equal(txBodies.length, 3, 'expected 3 text boxes')
+
+	for (const [idx, expectedAlign] of [
+		[0, 'l'],
+		[1, 'ctr'],
+		[2, 'r'],
+	] as const) {
+		const paras = txBodies[idx].match(/<a:p>[\s\S]*?<\/a:p>/g) || []
+		assert.equal(paras.length, 1, `box ${idx} should have 1 <a:p>, got ${paras.length}: ${txBodies[idx]}`)
+		assert.ok(paras[0].includes(`algn="${expectedAlign}"`), `box ${idx} expected algn="${expectedAlign}"`)
+		assert.ok(
+			/<a:t>[^<]+<\/a:t><\/a:r><a14:m[\s\S]*?<\/a14:m><a:r>[\s\S]*?<a:t>[^<]+<\/a:t>/.test(paras[0]),
+			`box ${idx} should keep text + a14:m + text inline in one paragraph`,
+		)
+	}
+})
+
+test('softBreakBefore: emits <a:br/> inside the same <a:p> for both plain text and OMML runs', async () => {
+	const omml = '<m:oMath><m:r><m:t>x+1</m:t></m:r></m:oMath>'
+
+	const pptx = new pptxgen()
+	const slide = pptx.addSlide()
+	slide.addText(
+		[
+			{ text: 'First line', options: { align: 'left' } },
+			{ text: 'Second line', options: { softBreakBefore: true } },
+			{ text: '', options: { omml, softBreakBefore: true } },
+			{ text: ' after math', options: { align: 'left' } },
+		],
+		{ x: 0.5, y: 0.5, w: 6, h: 2, align: 'left' },
+	)
+
+	const zip = await writeZip(pptx)
+	await assertPptxPackageContracts(zip)
+	const xml = await readPart(zip, 'ppt/slides/slide1.xml')
+	assert.doesNotThrow(() => parseXml(xml), 'slide XML must be well-formed')
+
+	const paras = xml.match(/<a:p>[\s\S]*?<\/a:p>/g) || []
+	assert.equal(paras.length, 1, `expected 1 <a:p> with soft breaks, got ${paras.length}: ${xml}`)
+	assert.equal((paras[0].match(/<a:br\/>/g) || []).length, 2, 'expected two <a:br/> soft breaks in the same paragraph')
+	assert.ok(
+		/<a:t>First line<\/a:t><\/a:r><a:br\/><a:r>[\s\S]*?<a:t>Second line<\/a:t><\/a:r><a:br\/><a14:m[\s\S]*?<\/a14:m><a:r>[\s\S]*?<a:t> after math<\/a:t>/.test(
+			paras[0],
+		),
+		`expected <a:br/> before plain text and before <a14:m>: ${paras[0]}`,
+	)
+})
+
+test('Align: genuine alignment change still splits into separate <a:p> paragraphs', async () => {
+	const pptx = new pptxgen()
+	const slide = pptx.addSlide()
+	slide.addText(
+		[
+			{ text: 'Left line', options: { align: 'left' } },
+			{ text: 'Right line', options: { align: 'right' } },
+		],
+		{ x: 0.5, y: 0.5, w: 6, h: 1.5, align: 'left' },
+	)
+	slide.addText(
+		[
+			{ text: 'Center line', options: { align: 'center' } },
+			{ text: 'Right line', options: { align: 'right' } },
+		],
+		{ x: 0.5, y: 2.5, w: 6, h: 1.5 },
+	)
+
+	const xml = await readPart(await writeZip(pptx), 'ppt/slides/slide1.xml')
+	const txBodies = xml.match(/<p:txBody>[\s\S]*?<\/p:txBody>/g) || []
+	assert.equal(txBodies.length, 2)
+
+	const paras0 = txBodies[0].match(/<a:p>[\s\S]*?<\/a:p>/g) || []
+	assert.equal(paras0.length, 2, `expected 2 paragraphs for left->right, got ${paras0.length}`)
+	assert.ok(paras0[0].includes('algn="l"') && paras0[0].includes('<a:t>Left line</a:t>'))
+	assert.ok(paras0[1].includes('algn="r"') && paras0[1].includes('<a:t>Right line</a:t>'))
+
+	const paras1 = txBodies[1].match(/<a:p>[\s\S]*?<\/a:p>/g) || []
+	assert.equal(paras1.length, 2, `expected 2 paragraphs for center->right, got ${paras1.length}`)
+	assert.ok(paras1[0].includes('algn="ctr"') && paras1[0].includes('<a:t>Center line</a:t>'))
+	assert.ok(paras1[1].includes('algn="r"') && paras1[1].includes('<a:t>Right line</a:t>'))
+})

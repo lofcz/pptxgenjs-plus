@@ -644,13 +644,16 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 		if (!textObj.text && textObj.options?.omml) textObj.text = ''
 
 		// A: Align or Bullet trigger new line
-		if (arrTexts.length > 0 && (textObj.options?.align || opts.align)) {
-			// Only start a new paragraph when align *changes*
-			if (textObj.options?.align !== arrTextObjects[idx - 1].options?.align) {
-				arrLines.push(arrTexts)
-				arrTexts = []
-			}
-		} else if (arrTexts.length > 0 && textObj.options?.bullet && arrTexts.length > 0) {
+		// Compare explicit run align against the current paragraph's effective align so inline runs
+		// that omit `options.align` (e.g. inline OMML, bold runs, or `softBreakBefore` runs) stay
+		// inside the same `<a:p>` instead of splitting into spurious hard paragraphs.
+		const currAlign = textObj.options?.align
+		const paraAlign = arrTexts.length > 0 ? arrTexts[0].options?.align || opts.align : undefined
+		if (arrTexts.length > 0 && currAlign && currAlign !== paraAlign) {
+			// Only start a new paragraph when effective align *changes*
+			arrLines.push(arrTexts)
+			arrTexts = []
+		} else if (arrTexts.length > 0 && textObj.options?.bullet) {
 			arrLines.push(arrTexts)
 			arrTexts = []
 			if (textObj.options) textObj.options.breakLine = false // For cases with both `bullet` and `brekaLine` - prevent double lineBreak
