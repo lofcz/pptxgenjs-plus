@@ -358,6 +358,71 @@ export function valToPts (pt: number | string | undefined): number {
 }
 
 /**
+ * Round a value into an inclusive integer range.
+ * Non-finite inputs (`NaN`, `Infinity`, `-Infinity`) fall back to `min`.
+ * Prevents out-of-range OOXML attributes (`ST_TextFontSize`, `ST_LineWidth`, `ST_TextSpacing*`,
+ * `ST_GapAmount`, ...) from triggering PowerPoint repair dialogs.
+ * @param {number} val - value to clamp
+ * @param {number} min - inclusive lower bound
+ * @param {number} max - inclusive upper bound
+ * @returns {number} clamped integer
+ */
+export function clampInt (val: number, min: number, max: number): number {
+	if (!Number.isFinite(val)) return min === 0 ? 0 : min
+	const res = Math.round(Math.min(max, Math.max(min, val)))
+	return res === 0 ? 0 : res
+}
+
+/**
+ * Clamp an EMU extent to `ST_PositiveCoordinate` (finite non-negative integer `>= 0`).
+ * Zero is legal (e.g. hairline rules); negative or non-finite values clamp to 0.
+ * @param {number} val - extent in EMU
+ * @returns {number} non-negative integer EMU
+ */
+export function positiveExtent (val: number): number {
+	if (!Number.isFinite(val) || val <= 0) return 0
+	return Math.round(val)
+}
+
+/**
+ * Convert a font size in points into OOXML `ST_TextFontSize` hundredths of a point (`100..400000`, i.e. 1pt..4000pt).
+ * @param {number} val - font size in points
+ * @returns {number} clamped `sz` attribute value
+ */
+export function fontSizeToSz (val: number): number {
+	return clampInt(val * 100, 100, 400000)
+}
+
+/**
+ * Clamp an EMU line width to `ST_LineWidth` (`0..20116800`, i.e. 0..1584pt).
+ * @param {number} val - line width in EMU
+ * @returns {number} clamped `w` attribute value in EMU
+ */
+export function clampLineWidth (val: number): number {
+	return clampInt(val, 0, 20116800)
+}
+
+/**
+ * Convert a line width in points into an EMU `a:ln@w` value clamped to `ST_LineWidth` (`0..20116800`).
+ * @param {number|string|undefined} pt - line width in points
+ * @returns {number} clamped `w` attribute value in EMU
+ */
+export function valToLineWidth (pt: number | string | undefined): number {
+	return clampLineWidth(valToPts(pt))
+}
+
+/**
+ * Convert a 0..100 transparency percentage into an OOXML `a:alpha@val` (`ST_PositiveFixedPercentage`, `0..100000`).
+ * Non-finite inputs default to opaque (`100000`).
+ * @param {number} transparency - transparency percent (0 = opaque, 100 = fully transparent)
+ * @returns {number} clamped `a:alpha@val` in `0..100000`
+ */
+export function clampAlphaPct (transparency: number): number {
+	if (!Number.isFinite(transparency)) return 100000
+	return clampInt((100 - transparency) * 1000, 0, 100000)
+}
+
+/**
  * Convert a margin component to EMU (same dual-unit rule as table cells)
  * - `>= 1` → points (`valToPts`)
  * - `< 1` → inches (`inch2Emu`)
@@ -643,9 +708,9 @@ export function resolveGlowOptions (options: TextGlowProps | undefined): Resolve
 
 export function createGlowElement (glow: ResolvedGlowProps): string {
 	let strXml = ''
-	const size = Math.round(glow.size * ONEPT)
+	const size = positiveExtent(Math.round(glow.size * ONEPT))
 	const color = glow.color
-	const opacity = Math.round(glow.opacity * 100000)
+	const opacity = clampInt(glow.opacity * 100000, 0, 100000)
 
 	strXml += `<a:glow rad="${size}">`
 	strXml += createColorElement(color, `<a:alpha val="${opacity}"/>`)
@@ -706,7 +771,7 @@ function createGradientFillElement (gradient: ShapeGradientProps | undefined, fa
 
 	const gsLst = stops
 		.map(stop => {
-			const inner = typeof stop.transparency === 'number' ? `<a:alpha val="${Math.round((100 - Math.min(100, Math.max(0, stop.transparency))) * 1000)}"/>` : ''
+			const inner = typeof stop.transparency === 'number' ? `<a:alpha val="${clampAlphaPct(stop.transparency)}"/>` : ''
 			return `<a:gs pos="${stop.pos}">${createColorElement(stop.color, inner)}</a:gs>`
 		})
 		.join('')
@@ -789,8 +854,8 @@ export function genXmlColorSelection (props: Color | ShapeFillProps | ShapeLineP
 			if (props.type) fillType = props.type
 			else if (props.image?._rId || props._rId) fillType = 'image'
 			if (props.color) colorVal = props.color
-			if (props.alpha) internalElements += `<a:alpha val="${Math.round((100 - props.alpha) * 1000)}"/>` // DEPRECATED: @deprecated v3.3.0
-			if (props.transparency) internalElements += `<a:alpha val="${Math.round((100 - props.transparency) * 1000)}"/>`
+			if (props.alpha) internalElements += `<a:alpha val="${clampAlphaPct(props.alpha)}"/>` // DEPRECATED: @deprecated v3.3.0
+			if (props.transparency) internalElements += `<a:alpha val="${clampAlphaPct(props.transparency)}"/>`
 		}
 
 		const isBareColor = typeof props === 'string' || isModifiedThemeColor(props) || isColorProps(props)

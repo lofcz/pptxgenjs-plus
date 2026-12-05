@@ -62,8 +62,24 @@ import {
 	TextPropsOptions,
 } from './core-interfaces'
 import { getSlidesForTableRows } from './gen-tables'
-import { applySvgFillToDataUrl, encodeXmlEntities, getNewRelId, getSmartParseNumber, inch2Emu, marginToEmu, resolveDataLabelPosition, valToPts, correctShadowOptions, warnDeprecatedOnce } from './gen-utils'
+import { dedupeImageMediaRel } from './gen-media'
+import { applySvgFillToDataUrl, clampInt, encodeXmlEntities, getNewRelId, getSmartParseNumber, inch2Emu, marginToEmu, resolveDataLabelPosition, valToPts, correctShadowOptions, warnDeprecatedOnce } from './gen-utils'
 import { CT_INKML, CT_WEBEXTENSION, makeXmlWebExtension } from './xml/content-parts'
+
+function normalizeExtn (extn: string | undefined): string {
+	if (!extn || typeof extn !== 'string') return ''
+	return extn.trim().replace(/^\./, '').toLowerCase()
+}
+
+function extractPathExtn (rawPath: string): string {
+	if (!rawPath) return 'png'
+	const cleanPath = rawPath.split('?')[0].split('#')[0]
+	const fileName = cleanPath.substring(Math.max(cleanPath.lastIndexOf('/'), cleanPath.lastIndexOf('\\')) + 1)
+	const dotIdx = fileName.lastIndexOf('.')
+	if (dotIdx <= 0 || dotIdx === fileName.length - 1) return 'png'
+	const candidate = fileName.substring(dotIdx + 1).toLowerCase()
+	return /^[a-z0-9]{1,8}$/.test(candidate) ? candidate : 'png'
+}
 
 /** Valid OOXML preset-geometry strings (the values of `SHAPE_TYPE`) - anything else corrupts the file. */
 const VALID_SHAPE_PRESETS = new Set<string>(Object.values(SHAPE_TYPE))
@@ -345,10 +361,11 @@ export function addChartDefinition(target: PresSlide | SlideLayout, type: CHART_
 	options.v3DPerspective = v3DPerspective !== undefined && !isNaN(v3DPerspective) && v3DPerspective >= 0 && v3DPerspective <= 240 ? v3DPerspective : 30
 
 	// D: Options: chart
+	// `c:gapWidth`/`c:gapDepth` are ST_GapAmount (0..500); clamp finite values to 0..500
 	const barGapWidthPct = options.barGapWidthPct
-	options.barGapWidthPct = barGapWidthPct !== undefined && !isNaN(barGapWidthPct) && barGapWidthPct >= 0 && barGapWidthPct <= 1000 ? barGapWidthPct : 150
+	options.barGapWidthPct = typeof barGapWidthPct === 'number' && Number.isFinite(barGapWidthPct) ? clampInt(barGapWidthPct, 0, 500) : 150
 	const barGapDepthPct = options.barGapDepthPct
-	options.barGapDepthPct = barGapDepthPct !== undefined && !isNaN(barGapDepthPct) && barGapDepthPct >= 0 && barGapDepthPct <= 1000 ? barGapDepthPct : 150
+	options.barGapDepthPct = typeof barGapDepthPct === 'number' && Number.isFinite(barGapDepthPct) ? clampInt(barGapDepthPct, 0, 500) : 150
 
 	options.chartColors = Array.isArray(options.chartColors)
 		? options.chartColors
@@ -555,9 +572,9 @@ function registerTableCellImageFill (target: PresSlide | SlideLayout, fill: Shap
 		return svgRid
 	}
 
-	let extn = (path.split('?')[0].split('#')[0].split('.').pop() || 'png').toLowerCase()
+	let extn = extractPathExtn(path)
 	const mime = data ? /image\/([\w+]+);/.exec(data) : null
-	if (mime?.[1]) extn = mime[1] === 'svg+xml' ? 'svg' : mime[1]
+	if (mime?.[1]) extn = mime[1].toLowerCase() === 'svg+xml' ? 'svg' : mime[1].toLowerCase()
 	if (extn === 'jpg') extn = 'jpeg'
 	const imgType = 'image/' + extn
 	const dupeItem = target._relsMedia.filter(item =>
@@ -567,7 +584,7 @@ function registerTableCellImageFill (target: PresSlide | SlideLayout, fill: Shap
 		)
 	)[0]
 	const rId = getNewRelId(target)
-	target._relsMedia.push({
+	const mediaRel = {
 		path: path || 'preencoded.' + extn,
 		type: imgType,
 		extn,
@@ -575,7 +592,9 @@ function registerTableCellImageFill (target: PresSlide | SlideLayout, fill: Shap
 		rId,
 		isDuplicate: !!(dupeItem?.Target),
 		Target: dupeItem?.Target ? dupeItem.Target : `../media/${imageTargetStem(target)}.${extn}`,
-	})
+	}
+	dedupeImageMediaRel(target, mediaRel)
+	target._relsMedia.push(mediaRel)
 	return rId
 }
 
@@ -653,22 +672,18 @@ export function addImageDefinition(target: PresSlide | SlideLayout, opt: ImagePr
 	}
 
 	// STEP 1: Set extension
-	// NOTE: Split to address URLs with params (eg: `path/brent.jpg?someParam=true`)
-	let strImgExtn = (
-		strImagePath
-			.substring(strImagePath.lastIndexOf('/') + 1)
-			.split('?')[0]
-			.split('.')
-			.pop()
-			?.split('#')[0] || 'png'
-	).toLowerCase()
+	// Honor explicit `opt.extn` (for extensionless signed CDN URLs); otherwise parse from path safely.
+	const explicitExtn = normalizeExtn(opt.extn)
+	let strImgExtn = explicitExtn || extractPathExtn(strImagePath)
 
 	// However, pre-encoded images can be whatever mime-type they want (and good for them!)
-	const strImageMimeMatch = strImageData ? /image\/(\w+);/.exec(strImageData) : null
-	if (strImageMimeMatch && strImageMimeMatch.length > 0) {
-		strImgExtn = strImageMimeMatch[1]
-	} else if (strImageData?.toLowerCase().includes('image/svg+xml')) {
-		strImgExtn = 'svg'
+	if (!explicitExtn) {
+		const strImageMimeMatch = strImageData ? /image\/(\w+);/.exec(strImageData) : null
+		if (strImageMimeMatch && strImageMimeMatch.length > 0) {
+			strImgExtn = strImageMimeMatch[1].toLowerCase()
+		} else if (strImageData?.toLowerCase().includes('image/svg+xml')) {
+			strImgExtn = 'svg'
+		}
 	}
 
 	// STEP 2: Set type/path
@@ -759,8 +774,8 @@ export function addImageDefinition(target: PresSlide | SlideLayout, opt: ImagePr
 	} else {
 		// PERF: Duplicate media should reuse existing `Target` value and not create an additional copy.
 		// OPC (ECMA-376 Part 2) lets many relationships point at one part, so identical image bytes are stored once.
-		// Match on the source path when given, else on identical base64 `data` (issue #1339) - same content, one media file.
-		const imgType = 'image/' + strImgExtn
+		// Match on the source path within slide, and across the entire deck on identical base64 content hash.
+		const imgType = strImgExtn === 'jpg' ? 'image/jpeg' : 'image/' + strImgExtn
 		const dupeItem = target._relsMedia.filter(item =>
 			item.type === imgType && !item.isDuplicate && !item.isSvgPng && (
 				(strImagePath && item.path === strImagePath) ||
@@ -768,7 +783,7 @@ export function addImageDefinition(target: PresSlide | SlideLayout, opt: ImagePr
 			)
 		)[0]
 
-		target._relsMedia.push({
+		const mediaRel = {
 			path: strImagePath || 'preencoded.' + strImgExtn,
 			type: imgType,
 			extn: strImgExtn,
@@ -776,7 +791,9 @@ export function addImageDefinition(target: PresSlide | SlideLayout, opt: ImagePr
 			rId: imageRelId,
 			isDuplicate: !!(dupeItem?.Target),
 			Target: dupeItem?.Target ? dupeItem.Target : `../media/${imageTargetStem(target)}.${strImgExtn}`,
-		})
+		}
+		dedupeImageMediaRel(target, mediaRel)
+		target._relsMedia.push(mediaRel)
 		newObject.imageRid = imageRelId
 	}
 
@@ -1340,7 +1357,8 @@ function resolveBulletImage (target: PresSlide | SlideLayout, opts?: ObjectOptio
 
 export function addShapeDefinition(target: PresSlide | SlideLayout, shapeName: SHAPE_NAME, opts: ShapeProps): void {
 	const options = typeof opts === 'object' ? opts : {}
-	options.line = options.line || { type: 'none' }
+	// With a theme `lnRef` and no explicit line, omit `<a:ln>` so the stroke inherits from the theme (matches `styleRef.fill` in slide.ts)
+	if (!options.line && !options.styleRef?.line) options.line = { type: 'none' }
 	resolveHyperlinkRels(target, options.hyperlink)
 	resolveHyperlinkRels(target, options.hyperlinkHover)
 	resolveObjectImageFills(target, options)
@@ -1362,29 +1380,30 @@ export function addShapeDefinition(target: PresSlide | SlideLayout, shapeName: S
 	}
 
 	// 1: ShapeLineProps defaults
-	const hasConnectorEnds = options.line.sourceId != null || options.line.targetId != null
+	const lineSrc: ShapeLineProps = typeof options.line === 'object' && options.line !== null ? options.line : {}
+	const hasConnectorEnds = lineSrc.sourceId != null || lineSrc.targetId != null
 	const newLineOpts: ShapeLineProps = {
-		...options.line,
-		type: options.line.type || (options.line.gradient ? 'gradient' : 'solid'),
-		color: options.line.color || DEF_SHAPE_LINE_COLOR,
-		transparency: options.line.transparency || 0,
-		gradient: options.line.gradient,
-		width: options.line.width || 1,
-		dashType: options.line.dashType || 'solid',
-		cap: options.line.cap,
-		beginArrowType: options.line.beginArrowType || undefined,
-		endArrowType: options.line.endArrowType || undefined,
+		...lineSrc,
+		type: lineSrc.type || (lineSrc.gradient ? 'gradient' : 'solid'),
+		color: lineSrc.color || DEF_SHAPE_LINE_COLOR,
+		transparency: lineSrc.transparency || 0,
+		gradient: lineSrc.gradient,
+		width: lineSrc.width || 1,
+		dashType: lineSrc.dashType || 'solid',
+		cap: lineSrc.cap,
+		beginArrowType: lineSrc.beginArrowType || undefined,
+		endArrowType: lineSrc.endArrowType || undefined,
 		// ZentoSoft connectors
-		sourceId: options.line.sourceId,
-		targetId: options.line.targetId,
-		sourceAnchorPos: options.line.sourceAnchorPos,
-		targetAnchorPos: options.line.targetAnchorPos,
-		isConnector: options.line.isConnector || hasConnectorEnds,
-		curveadjust: options.line.curveadjust,
-		_sourceName: options.line._sourceName,
-		_targetName: options.line._targetName,
+		sourceId: lineSrc.sourceId,
+		targetId: lineSrc.targetId,
+		sourceAnchorPos: lineSrc.sourceAnchorPos,
+		targetAnchorPos: lineSrc.targetAnchorPos,
+		isConnector: lineSrc.isConnector || hasConnectorEnds,
+		curveadjust: lineSrc.curveadjust,
+		_sourceName: lineSrc._sourceName,
+		_targetName: lineSrc._targetName,
 	}
-	if (typeof options.line === 'object' && options.line.type !== 'none') options.line = newLineOpts
+	if (typeof options.line === 'object' && options.line !== null && options.line.type !== 'none') options.line = newLineOpts
 
 	// 2: Set options defaults
 	const shapeOpts = options as ObjectOptions
@@ -1430,7 +1449,24 @@ export function addTableDefinition(
 	getSlide: (slideNumber: number) => PresSlide
 ): PresSlide[] {
 	const slides: PresSlide[] = [target] // Create array of Slides as more may be added by auto-paging
-	const opt: TableProps = options && typeof options === 'object' ? { ...options } : {}
+	let opt: TableProps = options && typeof options === 'object' ? { ...options } : {}
+	const explicitX = opt.x !== undefined && opt.x !== null
+	const explicitY = opt.y !== undefined && opt.y !== null
+	const explicitW = opt.w !== undefined && opt.w !== null
+	const explicitH = opt.h !== undefined && opt.h !== null
+
+	// PR #1151: resolve layout placeholder defaults under caller options so caller overrides placeholder defaults
+	const layoutObjs = target._slideLayout?._slideObjects ?? slideLayout?._slideObjects
+	if (opt.placeholder && layoutObjs) {
+		const placeHold = layoutObjs.find(
+			item => item._type === SLIDE_OBJECT_TYPES.placeholder && item.options?.placeholder === opt.placeholder
+		)
+		if (placeHold?.options) {
+			const { _bodyProp: _bp, line: _ln, objectName: _on, sId: _sId, shape: _sh, ...placeHoldOpts } = placeHold.options
+			opt = { ...placeHoldOpts, ...opt }
+		}
+	}
+
 	opt.objectName = opt.objectName ? encodeXmlEntities(opt.objectName) : `Table ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.table).length}`
 
 	// STEP 1: REALITY-CHECK
@@ -1466,22 +1502,34 @@ export function addTableDefinition(
 
 		if (Array.isArray(row)) {
 			row.forEach((cell: number | string | TableCell) => {
-				// A:
+				// A: Clone cell options so caller-supplied objects are never mutated (PR #1553)
 				const newCell: TableCell = {
 					_type: SLIDE_OBJECT_TYPES.tablecell,
 					text: '',
-					options: typeof cell === 'object' && cell.options ? cell.options : {},
+					options: typeof cell === 'object' && cell !== null && cell.options && typeof cell.options === 'object' ? { ...cell.options } : {},
 				}
 
 				// B:
 				if (typeof cell === 'string' || typeof cell === 'number') newCell.text = cell.toString()
-				else if (cell.text) {
+				else if (cell && typeof cell === 'object' && cell.text !== undefined && cell.text !== null) {
 					// Cell can contain complex text type, or string, or number
 					if (typeof cell.text === 'string' || typeof cell.text === 'number') newCell.text = cell.text.toString()
-					else if (cell.text) newCell.text = cell.text
-					// Capture options
-					if (cell.options && typeof cell.options === 'object') newCell.options = cell.options
+					else if (Array.isArray(cell.text)) {
+						// Clone runs and their options so caller objects are never mutated; inherit lang without overwriting explicit run lang
+						const inheritedLang = newCell.options?.lang || opt.lang
+						newCell.text = cell.text.map(run => {
+							if (!run || typeof run !== 'object') return run
+							const runOpts = run.options && typeof run.options === 'object' ? { ...run.options } : undefined
+							if (inheritedLang && !runOpts?.lang) {
+								return { ...run, options: { ...runOpts, lang: inheritedLang } }
+							}
+							return { ...run, options: runOpts }
+						})
+					} else {
+						newCell.text = cell.text
+					}
 				}
+				if (opt.lang && newCell.options && !newCell.options.lang) newCell.options.lang = opt.lang
 
 				// C: Set cell borders
 				const cellOpts = newCell.options ?? {}
@@ -1489,8 +1537,11 @@ export function addTableDefinition(
 				const initialBorder = cellOpts.border || opt.border || [{ type: 'none' }, { type: 'none' }, { type: 'none' }, { type: 'none' }]
 
 				// CASE 1: border interface is: BorderOptions | [BorderOptions, BorderOptions, BorderOptions, BorderOptions]
-				const cellBorder: BorderProps | [BorderProps, BorderProps, BorderProps, BorderProps] =
-					!Array.isArray(initialBorder) && typeof initialBorder === 'object' ? [initialBorder, initialBorder, initialBorder, initialBorder] : initialBorder
+				// Defensively shallow-copy caller border arrays so we never mutate them in place (PR #1541)
+				const cellBorder: [BorderProps, BorderProps, BorderProps, BorderProps] =
+					!Array.isArray(initialBorder) && typeof initialBorder === 'object'
+						? [initialBorder, initialBorder, initialBorder, initialBorder]
+						: ([...initialBorder] as [BorderProps, BorderProps, BorderProps, BorderProps])
 				cellOpts.border = cellBorder
 				// Handle: [null, null, {type:'solid'}, null]
 				if (!cellBorder[0]) cellBorder[0] = { type: 'none' }
@@ -1530,10 +1581,10 @@ export function addTableDefinition(
 
 	// STEP 3: Set options
 	const tableOpts = opt as ObjectOptions
-	tableOpts._explicitX = opt.x !== undefined && opt.x !== null
-	tableOpts._explicitY = opt.y !== undefined && opt.y !== null
-	tableOpts._explicitW = opt.w !== undefined && opt.w !== null
-	tableOpts._explicitH = opt.h !== undefined && opt.h !== null
+	tableOpts._explicitX = explicitX
+	tableOpts._explicitY = explicitY
+	tableOpts._explicitW = explicitW
+	tableOpts._explicitH = explicitH
 	opt.x = getSmartParseNumber(opt.x || (opt.x === 0 ? 0 : EMU / 2), 'X', presLayout)
 	opt.y = getSmartParseNumber(opt.y || (opt.y === 0 ? 0 : EMU / 2), 'Y', presLayout)
 	if (opt.h) opt.h = getSmartParseNumber(opt.h, 'Y', presLayout) // NOTE: Dont set default `h` - leaving it null triggers auto-rowH in `makeXMLSlide()`
@@ -1548,12 +1599,13 @@ export function addTableDefinition(
 		console.warn('addTable `border` option must be an object. Ex: `{border: {type:\'none\'}}`')
 		opt.border = undefined
 	} else if (Array.isArray(opt.border)) {
-		const optBorder = opt.border
+		const optBorder = [...opt.border] as [BorderProps, BorderProps, BorderProps, BorderProps]
 		;[0, 1, 2, 3].forEach(idx => {
 			optBorder[idx] = optBorder[idx]
 				? { type: optBorder[idx].type || DEF_CELL_BORDER.type, color: optBorder[idx].color || DEF_CELL_BORDER.color, pt: optBorder[idx].width ?? optBorder[idx].pt ?? DEF_CELL_BORDER.pt, transparency: optBorder[idx].transparency }
 				: { type: 'none' }
 		})
+		opt.border = optBorder
 	}
 
 	opt.autoPage = typeof opt.autoPage === 'boolean' ? opt.autoPage : false
@@ -1914,21 +1966,30 @@ export function addBackgroundDefinition(props: BackgroundProps, target: SlideLay
 	// B: Handle media
 	if (props && (props.path || props.data)) {
 		// Allow the use of only the data key (`path` isnt reqd)
-		props.path = props.path || 'preencoded.png'
-		let strImgExtn = (props.path.split('.').pop() || 'png').split('?')[0] // Handle "blah.jpg?width=540" etc.
-		if (strImgExtn === 'jpg') strImgExtn = 'jpeg' // base64-encoded jpg's come out as "data:image/jpeg;base64,/9j/[...]", so correct exttnesion to avoid content warnings at PPT startup
+		const explicitExtn = normalizeExtn(props.extn)
+		props.path = props.path || `preencoded.${explicitExtn || 'png'}`
+		let strImgExtn = explicitExtn || extractPathExtn(props.path)
+		if (!explicitExtn && props.data) {
+			const bkgdMimeMatch = /image\/([\w+]+);/.exec(props.data)
+			if (bkgdMimeMatch?.[1]) {
+				strImgExtn = bkgdMimeMatch[1].toLowerCase() === 'svg+xml' ? 'svg' : bkgdMimeMatch[1].toLowerCase()
+			}
+		}
+		if (strImgExtn === 'jpg') strImgExtn = 'jpeg' // base64-encoded jpg's come out as "data:image/jpeg;base64,/9j/[...]", so correct extension to avoid content warnings at PPT startup
 
 		target._relsMedia = target._relsMedia || []
 		const intRels = target._relsMedia.length + 1
 		// NOTE: `Target` cannot have spaces (eg:"Slide 1-image-1.jpg") or a "presentation is corrupt" warning comes up
-		target._relsMedia.push({
+		const bkgdRel = {
 			path: props.path,
 			type: SLIDE_OBJECT_TYPES.image,
 			extn: strImgExtn,
 			data: props.data || undefined,
 			rId: intRels,
 			Target: `../media/${(target._name || '').replace(/\s+/gi, '-')}-image-${target._relsMedia.length + 1}.${strImgExtn}`,
-		})
+		}
+		dedupeImageMediaRel(target, bkgdRel)
+		target._relsMedia.push(bkgdRel)
 		target._bkgdImgRid = intRels
 	}
 }
@@ -1953,8 +2014,11 @@ function createHyperlinkRels(
 	else if (typeof text === 'object' && !('_type' in text)) textObjs = [text]
 
 	textObjs.forEach((text, idx: number) => {
-		// IMPORTANT: `options` are lost due to recursion/copy!
-		if (!Array.isArray(text) && options && options[idx] && options[idx].hyperlink) text.options = { ...text.options, ...options[idx] }
+		// IMPORTANT: `options` are lost due to recursion/copy! Preserve explicit run `lang` over cell `lang` (PR #1553).
+		if (!Array.isArray(text) && options && options[idx] && options[idx].hyperlink) {
+			const preservedLang = text.options?.lang || options[idx].lang
+			text.options = { ...text.options, ...options[idx], ...(preservedLang ? { lang: preservedLang } : {}) }
+		}
 
 		// NOTE: `text` can be an array of other `text` objects (table cell word-level formatting), continue parsing using recursion
 		if (Array.isArray(text)) {

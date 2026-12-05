@@ -4,7 +4,7 @@
 
 import { DEF_CHART_GRIDLINE, DEF_SHAPE_SHADOW } from '../core-enums'
 import { ChartLineCap, IOptsChartData, OptsChartGridLine, ShadowProps } from '../core-interfaces'
-import { createColorElement, valToPts } from '../gen-utils'
+import { clampAlphaPct, createColorElement, valToLineWidth, valToPts } from '../gen-utils'
 
 /**
  * Calc and return excel column name for a given 1-based column index
@@ -108,11 +108,11 @@ export function createShadowElement (shadow: ResolvedShadowProps | undefined): s
 
 	let strXml = '<a:effectLst>'
 	const type = shadow.type
-	const blur = valToPts(shadow.blur)
-	const offset = valToPts(shadow.offset)
+	const blur = Math.max(0, valToPts(shadow.blur))
+	const offset = Math.max(0, valToPts(shadow.offset))
 	const angle = Math.round(shadow.angle * 60000)
 	const color = shadow.color
-	const opacity = Math.round(shadow.opacity * 100000)
+	const opacity = clampAlphaPct(100 - shadow.opacity * 100)
 	const rotShape = shadow.rotateWithShape ? 1 : 0
 
 	strXml += `<a:${type}Shdw sx="100000" sy="100000" kx="0" ky="0"  algn="bl" blurRad="${blur}" rotWithShape="${rotShape}" dist="${offset}" dir="${angle}">`
@@ -132,7 +132,7 @@ export function createShadowElement (shadow: ResolvedShadowProps | undefined): s
 export function createGridLineElement (glOpts: OptsChartGridLine): string {
 	let strXml = '<c:majorGridlines>'
 	strXml += ' <c:spPr>'
-	strXml += `  <a:ln w="${valToPts(glOpts.size || DEF_CHART_GRIDLINE.size)}" cap="${createLineCap(glOpts.cap || DEF_CHART_GRIDLINE.cap)}">`
+	strXml += `  <a:ln w="${valToLineWidth(glOpts.size || DEF_CHART_GRIDLINE.size)}" cap="${createLineCap(glOpts.cap || DEF_CHART_GRIDLINE.cap)}">`
 	strXml += `  <a:solidFill>${createColorElement(glOpts.color || DEF_CHART_GRIDLINE.color)}</a:solidFill>`
 	strXml += '   <a:prstDash val="' + (glOpts.style || DEF_CHART_GRIDLINE.style) + '"/><a:round/>'
 	strXml += '  </a:ln>'
@@ -169,7 +169,7 @@ export function resolveSeriesLineDash (seriesDash?: string, chartDash?: string):
 	return 'solid'
 }
 
-/** Area charts use `c:grouping` / ST_Grouping (standard|stacked|percentStacked), not ST_BarGrouping. */
+/** Area and line charts use `c:grouping` / ST_Grouping (standard|stacked|percentStacked), not ST_BarGrouping. */
 const AREA_GROUPING = ['standard', 'stacked', 'percentStacked'] as const
 export type AreaGrouping = (typeof AREA_GROUPING)[number]
 

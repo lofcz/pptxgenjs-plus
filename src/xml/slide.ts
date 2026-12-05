@@ -43,15 +43,20 @@ import {
 	TextGlowProps,
 } from '../core-interfaces'
 import {
+	clampAlphaPct,
+	clampInt,
 	convertRotationDegrees,
 	createColorElement,
 	createGlowElement,
 	encodeXmlEntities,
+	fontSizeToSz,
 	genXmlColorSelection,
 	getSmartParseNumber,
 	getUuid,
 	inch2Emu,
+	positiveExtent,
 	resolveGlowOptions,
+	valToLineWidth,
 	valToPts,
 } from '../gen-utils'
 import { getImagePixelSize } from '../gen-media'
@@ -195,15 +200,15 @@ function genXmlMediaExtras (opts: ObjectOptions): string {
  * @returns {string} XML
  */
 function genXmlCellBorder (name: string, border: BorderProps): string {
-	if (border.type === 'none') return `<a:${name} w="0" cap="flat" cmpd="sng" algn="ctr"><a:noFill/></a:${name}>`
+	if (border.type === 'none') return `<a:${name}><a:noFill/></a:${name}>`
 
 	const width = border.width ?? border.pt ?? DEF_CELL_BORDER.pt
 	const borderTransparency = border.transparency
 	const borderAlpha = typeof borderTransparency === 'number'
-		? `<a:alpha val="${Math.round((100 - Math.min(100, Math.max(0, borderTransparency))) * 1000)}"/>`
+		? `<a:alpha val="${clampAlphaPct(borderTransparency)}"/>`
 		: ''
 	return (
-		`<a:${name} w="${valToPts(width)}" cap="flat" cmpd="sng" algn="ctr">` +
+		`<a:${name} w="${valToLineWidth(width)}" cap="flat" cmpd="sng" algn="ctr">` +
 		`<a:solidFill>${createColorElement(border.color ?? DEF_CELL_BORDER.color, borderAlpha)}</a:solidFill>` +
 		`<a:prstDash val="${border.type === 'dash' ? 'sysDash' : 'solid'}"/><a:round/>` +
 		'<a:headEnd type="none" w="med" len="med"/><a:tailEnd type="none" w="med" len="med"/>' +
@@ -397,7 +402,7 @@ function genXmlBlipRecolor (recolor?: ImageRecolorProps): string {
  * Alpha + recolor effects for an image's `a:blip`.
  */
 function genXmlBlipEffects (transparency?: number, alpha?: ImageAlphaEffectProps, recolor?: ImageRecolorProps): string {
-	let xml = transparency ? `<a:alphaModFix amt="${Math.round((100 - transparency) * 1000)}"/>` : ''
+	let xml = transparency ? `<a:alphaModFix amt="${clampAlphaPct(transparency)}"/>` : ''
 	xml += genXmlBlipRecolor(recolor)
 	if (!alpha) return xml
 	if (typeof alpha.replace === 'number' && isFinite(alpha.replace)) xml += `<a:alphaRepl a="${Math.round(Math.min(100, Math.max(0, alpha.replace)) * 1000)}"/>`
@@ -567,7 +572,7 @@ function genCustGeomXml (slideItemObj: ISlideObject, cx: number, cy: number, sli
 	xml += '<a:rect l="l" t="t" r="r" b="b" />'
 	xml += '<a:pathLst>'
 	for (const points of pathArrays) {
-		xml += `<a:path w="${Math.round(pathW)}" h="${Math.round(pathH)}">`
+		xml += `<a:path w="${positiveExtent(pathW)}" h="${positiveExtent(pathH)}">`
 		points?.forEach((point, i) => {
 			if ('curve' in point) {
 				switch (point.curve.type) {
@@ -753,6 +758,14 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 				flipH = line.flipH
 				flipV = line.flipV
 			}
+			// Clamp extents to ST_PositiveCoordinate (>= 0) after line flip so lines keep negative endpoint deltas
+			if (cx < 0 || cy < 0) {
+				console.warn(`[pptxgenjs] negative size on ${slideItemObj._type}${slideItemObj.options.objectName ? ` "${slideItemObj.options.objectName}"` : ''} - w/h cannot be negative, clamped to 0`)
+			}
+			cx = positiveExtent(cx)
+			cy = positiveExtent(cy)
+			imgWidth = positiveExtent(imgWidth)
+			imgHeight = positiveExtent(imgHeight)
 			if (flipH) locationAttr += ' flipH="1"'
 			if (flipV) locationAttr += ' flipV="1"'
 			if (slideItemObj.options.rotate) locationAttr += ` rot="${convertRotationDegrees(slideItemObj.options.rotate)}"`
@@ -801,7 +814,7 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 							if (w == null || isNaN(w)) {
 								w = (typeof slideItemObj.options.w === 'number' ? slideItemObj.options.w : 1) / intColCnt
 							}
-							strXml += `<a:gridCol w="${Math.round(w)}"/>`
+							strXml += `<a:gridCol w="${positiveExtent(w)}"/>`
 						}
 						strXml += '</a:tblGrid>'
 					} else {
@@ -809,7 +822,7 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 						if (slideItemObj.options.w && !objTabOpts.colW) intColW = Math.round((typeof slideItemObj.options.w === 'number' ? slideItemObj.options.w : 1) / intColCnt)
 						strXml += '<a:tblGrid>'
 						for (let colw = 0; colw < intColCnt; colw++) {
-							strXml += `<a:gridCol w="${intColW}"/>`
+							strXml += `<a:gridCol w="${positiveExtent(intColW)}"/>`
 						}
 						strXml += '</a:tblGrid>'
 					}
@@ -876,7 +889,7 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 						}
 
 						// B: Start row
-						strXml += `<a:tr h="${intRowH}">`
+						strXml += `<a:tr h="${positiveExtent(intRowH)}">`
 
 						// C: Loop over each CELL
 						cells.forEach(cellObj => {
@@ -907,12 +920,12 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 
 							// B: Inherit some options from table when cell options dont exist
 							// @see: http://officeopenxml.com/drwTableCellProperties-alignment.php
-							;['align', 'bold', 'border', 'color', 'fill', 'fontFace', 'fontSize', 'margin', 'textDirection', 'vert', 'underline', 'valign'].forEach(name => {
+							;['align', 'bold', 'border', 'color', 'fill', 'fontFace', 'fontSize', 'lang', 'margin', 'textDirection', 'vert', 'underline', 'valign'].forEach(name => {
 								if (objTabOpts[name] && !cellOpts[name] && cellOpts[name] !== 0) cellOpts[name] = objTabOpts[name]
 							})
 
 							const cellValign = cellOpts.valign
-								? ` anchor="${cellOpts.valign.replace(/^c$/i, 'ctr').replace(/^m$/i, 'ctr').replace('center', 'ctr').replace('middle', 'ctr').replace('top', 't').replace('btm', 'b').replace('bottom', 'b')}"`
+								? ` anchor="${cellOpts.valign.replace(/^c$/i, 'ctr').replace(/^m(id(dle)?)?$/i, 'ctr').replace(/^center$/i, 'ctr').replace(/^top$/i, 't').replace(/^b(tm|ottom)$/i, 'b')}"`
 								: ''
 							// `vert` = Martin-N alias of `textDirection`
 							const cellDir = cellOpts.textDirection || cellOpts.vert
@@ -1059,9 +1072,17 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 						strSlideXml += genCustGeomXml(slideItemObj, cx, cy, slide)
 					} else {
 						strSlideXml += '<a:prstGeom prst="' + slideItemObj.shape + '"><a:avLst>'
-						// `rectRadius: 0` is a valid sharp-corner adj (ECMA-376 §5.1.11 preset geom `gd name="adj"`).
-						if (typeof slideItemObj.options.rectRadius === 'number' && Number.isFinite(slideItemObj.options.rectRadius) && slideItemObj.options.rectRadius >= 0) {
-							strSlideXml += `<a:gd name="adj" fmla="val ${Math.round((slideItemObj.options.rectRadius * EMU * 100000) / Math.min(cx, cy))}"/>`
+						// `rectRadius` adj is a 0..50000 fraction of the shorter side; clamp out-of-range / zero-extent results.
+						// `round2SameRect` uses two handles (`adj1` top corners, `adj2` bottom corners) — single `adj` is ignored.
+						if (typeof slideItemObj.options.rectRadius === 'number' && Number.isFinite(slideItemObj.options.rectRadius)) {
+							const minDim = Math.min(cx, cy)
+							const rawAdj = minDim > 0 ? (slideItemObj.options.rectRadius * EMU * 100000) / minDim : (slideItemObj.options.rectRadius > 0 ? 50000 : 0)
+							const adjVal = clampInt(rawAdj, 0, 50000)
+							if (slideItemObj.shape === SHAPE_TYPE.ROUND_2_SAME_RECTANGLE) {
+								strSlideXml += `<a:gd name="adj1" fmla="val ${adjVal}"/><a:gd name="adj2" fmla="val 0"/>`
+							} else {
+								strSlideXml += `<a:gd name="adj" fmla="val ${adjVal}"/>`
+							}
 						} else if (slideItemObj.options.angleRange) {
 							for (let i = 0; i < 2; i++) {
 								const angle = slideItemObj.options.angleRange[i]
@@ -1174,8 +1195,8 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 						// the frame must keep the user's w/h container - collapsing it to the crop box (or 0) breaks
 						// rendering (issue #1399).
 						if (sizing.type !== 'crop') {
-							imgWidth = boxW
-							imgHeight = boxH
+							imgWidth = positiveExtent(boxW)
+							imgHeight = positiveExtent(boxH)
 						}
 					} else {
 						strSlideXml += '  <a:stretch><a:fillRect/></a:stretch>'
@@ -1188,8 +1209,10 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 					strSlideXml += ' </a:xfrm>'
 					// Geometry: rectRadius → roundRect; rounding (legacy) → ellipse; else rect
 					// Selective port of niranjan-uma-shankar/feature/html-to-pptx (keeps ellipse back-compat)
-					if (typeof slideItemObj.options.rectRadius === 'number' && Number.isFinite(slideItemObj.options.rectRadius) && slideItemObj.options.rectRadius >= 0) {
-						const adjValue = Math.round((slideItemObj.options.rectRadius * EMU * 100000) / Math.min(imgWidth, imgHeight))
+					if (typeof slideItemObj.options.rectRadius === 'number' && Number.isFinite(slideItemObj.options.rectRadius)) {
+						const minDim = Math.min(imgWidth, imgHeight)
+						const rawAdj = minDim > 0 ? (slideItemObj.options.rectRadius * EMU * 100000) / minDim : (slideItemObj.options.rectRadius > 0 ? 50000 : 0)
+						const adjValue = clampInt(rawAdj, 0, 50000)
 						strSlideXml += ` <a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${adjValue}"/></a:avLst></a:prstGeom>`
 					} else {
 						strSlideXml += ` <a:prstGeom prst="${rounding ? 'ellipse' : 'rect'}"><a:avLst/></a:prstGeom>`
@@ -1221,7 +1244,7 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 						const coverRid = slideItemObj._coverRid ?? 2
 						strSlideXml += '<p:pic>'
 						strSlideXml += ' <p:nvPicPr>'
-						strSlideXml += `<p:cNvPr id="${coverRid}" name="${slideItemObj.options.objectName}"><a:hlinkClick r:id="" action="ppaction://media"/></p:cNvPr>`
+						strSlideXml += `<p:cNvPr id="${shapeId}" name="${slideItemObj.options.objectName}"><a:hlinkClick r:id="" action="ppaction://media"/></p:cNvPr>`
 						strSlideXml += ' <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>'
 						if (slideItemObj.mtype === 'audioCd') {
 							const cd = slideItemObj.options.audioCd
@@ -1240,8 +1263,7 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 						const contentType = slideItemObj.options.contentType ? ` contentType="${encodeXmlEntities(slideItemObj.options.contentType)}"` : ''
 						strSlideXml += '<p:pic>'
 						strSlideXml += ' <p:nvPicPr>'
-						// IMPORTANT: <p:cNvPr id="" value is critical - if its not the same number as preview image `rId`, PowerPoint throws error!
-						strSlideXml += `<p:cNvPr id="${(slideItemObj.mediaRid ?? 0) + 2}" name="${slideItemObj.options.objectName}"/>`
+						strSlideXml += `<p:cNvPr id="${shapeId}" name="${slideItemObj.options.objectName}"/>`
 						strSlideXml += ' <p:cNvPicPr/>'
 						strSlideXml += genXmlNvPr(slideItemObj.options, `<a:videoFile r:link="rId${slideItemObj.mediaRid}"${contentType}/>`)
 						strSlideXml += ' </p:nvPicPr>'
@@ -1258,9 +1280,7 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 						const contentType = slideItemObj.options.contentType ? ` contentType="${encodeXmlEntities(slideItemObj.options.contentType)}"` : ''
 						strSlideXml += '<p:pic>'
 						strSlideXml += ' <p:nvPicPr>'
-						// IMPORTANT: <p:cNvPr id="" value is critical - if not the same number as preiew image rId, PowerPoint throws error!
-						strSlideXml += `<p:cNvPr id="${(slideItemObj.mediaRid ?? 0) + 2}" name="${slideItemObj.options.objectName
-						}"><a:hlinkClick r:id="" action="ppaction://media"/></p:cNvPr>`
+						strSlideXml += `<p:cNvPr id="${shapeId}" name="${slideItemObj.options.objectName}"><a:hlinkClick r:id="" action="ppaction://media"/></p:cNvPr>`
 						strSlideXml += ' <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>'
 						const mediaExtras = genXmlMediaExtras(slideItemObj.options)
 						const mediaExt =
@@ -1463,7 +1483,7 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 		strSlideXml += ' <p:spPr>'
 		strSlideXml += '<a:xfrm>' +
 			`<a:off x="${getSmartParseNumber(slide._slideNumberProps.x, 'X', slide._presLayout)}" y="${getSmartParseNumber(slide._slideNumberProps.y, 'Y', slide._presLayout)}"/>` +
-			`<a:ext cx="${slide._slideNumberProps.w ? getSmartParseNumber(slide._slideNumberProps.w, 'X', slide._presLayout) : '800000'}" cy="${slide._slideNumberProps.h ? getSmartParseNumber(slide._slideNumberProps.h, 'Y', slide._presLayout) : '300000'}"/>` +
+			`<a:ext cx="${slide._slideNumberProps.w ? positiveExtent(getSmartParseNumber(slide._slideNumberProps.w, 'X', slide._presLayout)) : '800000'}" cy="${slide._slideNumberProps.h ? positiveExtent(getSmartParseNumber(slide._slideNumberProps.h, 'Y', slide._presLayout)) : '300000'}"/>` +
 			'</a:xfrm>' +
 			' <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>' +
 			' <a:extLst><a:ext uri="{C572A759-6A51-4108-AA02-DFA0A04FC94B}"><ma14:wrappingTextBoxFlag val="0" xmlns:ma14="http://schemas.microsoft.com/office/mac/drawingml/2011/main"/></a:ext></a:extLst>' +
@@ -1487,7 +1507,7 @@ export function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 		strSlideXml += '/>'
 		strSlideXml += '  <a:lstStyle><a:lvl1pPr>'
 		if (slide._slideNumberProps.fontFace || slide._slideNumberProps.fontSize || slide._slideNumberProps.color) {
-			strSlideXml += `<a:defRPr sz="${Math.round((slide._slideNumberProps.fontSize || 12) * 100)}">`
+			strSlideXml += `<a:defRPr sz="${fontSizeToSz(slide._slideNumberProps.fontSize || 12)}">`
 			if (slide._slideNumberProps.color) strSlideXml += genXmlColorSelection(slide._slideNumberProps.color)
 			if (slide._slideNumberProps.fontFace) { strSlideXml += `<a:latin typeface="${slide._slideNumberProps.fontFace}"/><a:ea typeface="${slide._slideNumberProps.fontFace}"/><a:cs typeface="${slide._slideNumberProps.fontFace}"/>` }
 			strSlideXml += '</a:defRPr>'

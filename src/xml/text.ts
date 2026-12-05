@@ -40,15 +40,19 @@ const TEXT_SHAPE_TYPES: ReadonlySet<TextShapeType> = new Set([
 	'textSlantUp', 'textSlantDown', 'textCascadeUp', 'textCascadeDown',
 ])
 import {
+	clampAlphaPct,
+	clampInt,
 	convertRotationDegrees,
 	createColorElement,
 	createGlowElement,
 	encodeXmlEntities,
+	fontSizeToSz,
 	genXmlColorSelection,
 	inch2Emu,
 	resolveGlowOptions,
 	validateXmlFragment,
 	stripXmlIllegalChars,
+	valToLineWidth,
 	valToPts,
 	warnDeprecatedOnce,
 } from '../gen-utils'
@@ -64,7 +68,7 @@ function genXmlBulletPrefix (bullet: { color?: Color, size?: number, sizePts?: n
 
 	// `a:buSzPct` and `a:buSzPts` are the same choice, so only one may appear
 	if (typeof bullet.sizePts === 'number' && isFinite(bullet.sizePts) && bullet.sizePts > 0) {
-		xml += `<a:buSzPts val="${Math.round(bullet.sizePts * 100)}"/>`
+		xml += `<a:buSzPts val="${fontSizeToSz(bullet.sizePts)}"/>`
 	} else {
 		const pct = typeof bullet.size === 'number' && isFinite(bullet.size) ? Math.min(400, Math.max(25, bullet.size)) : 100
 		if (typeof bullet.size === 'number' && (bullet.size < 25 || bullet.size > 400)) {
@@ -75,6 +79,24 @@ function genXmlBulletPrefix (bullet: { color?: Color, size?: number, sizePts?: n
 
 	if (bullet.fontFace) xml += `<a:buFont typeface="${encodeXmlEntities(bullet.fontFace)}"/>`
 	return xml
+}
+
+/**
+ * Compute `marL` and hanging `indent` attributes for a bulleted paragraph (`a:pPr`).
+ * When `bullet.hangingIndentRatio` is provided, `bullet.indent` acts as the base left margin
+ * (`before text` indent) and the hanging indent is `round(marL * hangingIndentRatio)`.
+ */
+function genXmlBulletMarginIndent (options: ObjectOptions | TextPropsOptions): string {
+	const bullet = typeof options.bullet === 'object' ? options.bullet : {}
+	const bulletMarL = valToPts(bullet.indent || DEF_BULLET_MARGIN)
+	const indentLevel = options.indentLevel && options.indentLevel > 0 ? options.indentLevel : 0
+
+	if (typeof bullet.hangingIndentRatio === 'number' && Number.isFinite(bullet.hangingIndentRatio) && bullet.hangingIndentRatio > 0) {
+		const hangingIndent = Math.round(bulletMarL * bullet.hangingIndentRatio)
+		return ` marL="${bulletMarL * (indentLevel || 1)}" indent="-${hangingIndent}"`
+	}
+
+	return ` marL="${indentLevel > 0 ? bulletMarL + bulletMarL * indentLevel : bulletMarL}" indent="-${bulletMarL}"`
 }
 
 /**
@@ -89,7 +111,6 @@ function genXmlParagraphProperties (textObj: ISlideObject | TextProps, isDefault
 	let strXmlParaSpc = ''
 	let strXmlTabStops = ''
 	const tag = isDefault ? 'a:lvl1pPr' : 'a:pPr'
-	let bulletMarL = valToPts(DEF_BULLET_MARGIN)
 	const options: TextPropsOptions = textObj.options ?? {}
 
 	let paragraphPropXml = `<${tag}${options.rtlMode ? ' rtl="1" ' : ''}`
@@ -117,10 +138,12 @@ function genXmlParagraphProperties (textObj: ISlideObject | TextProps, isDefault
 			}
 		}
 
+		// `a:spcPts` is ST_TextSpacingPoint (0..158400, i.e. 0..1584pt) and `a:spcPct` is
+		// ST_TextSpacingPercent (0..13200000) - out-of-range spacing is a schema violation
 		if (options.lineSpacing) {
-			strXmlLnSpc = `<a:lnSpc><a:spcPts val="${Math.round(options.lineSpacing * 100)}"/></a:lnSpc>`
+			strXmlLnSpc = `<a:lnSpc><a:spcPts val="${clampInt(options.lineSpacing * 100, 0, 158400)}"/></a:lnSpc>`
 		} else if (options.lineSpacingMultiple) {
-			strXmlLnSpc = `<a:lnSpc><a:spcPct val="${Math.round(options.lineSpacingMultiple * 100000)}"/></a:lnSpc>`
+			strXmlLnSpc = `<a:lnSpc><a:spcPct val="${clampInt(options.lineSpacingMultiple * 100000, 0, 13200000)}"/></a:lnSpc>`
 		}
 
 		// OPTION: indent
@@ -140,20 +163,18 @@ function genXmlParagraphProperties (textObj: ISlideObject | TextProps, isDefault
 
 		// OPTION: Paragraph Spacing: Before/After
 		if (options.paraSpaceBefore && !isNaN(Number(options.paraSpaceBefore)) && options.paraSpaceBefore > 0) {
-			strXmlParaSpc += `<a:spcBef><a:spcPts val="${Math.round(options.paraSpaceBefore * 100)}"/></a:spcBef>`
+			strXmlParaSpc += `<a:spcBef><a:spcPts val="${clampInt(options.paraSpaceBefore * 100, 0, 158400)}"/></a:spcBef>`
 		}
 		if (options.paraSpaceAfter && !isNaN(Number(options.paraSpaceAfter)) && options.paraSpaceAfter > 0) {
-			strXmlParaSpc += `<a:spcAft><a:spcPts val="${Math.round(options.paraSpaceAfter * 100)}"/></a:spcAft>`
+			strXmlParaSpc += `<a:spcAft><a:spcPts val="${clampInt(options.paraSpaceAfter * 100, 0, 158400)}"/></a:spcAft>`
 		}
 
 		// OPTION: bullet
 		// NOTE: OOXML uses the unicode character set for Bullets
 		// EX: Unicode Character 'BULLET' (U+2022) ==> '<a:buChar char="&#x2022;"/>'
 		if (typeof options.bullet === 'object') {
-			if (options.bullet?.indent) bulletMarL = valToPts(options.bullet.indent)
-
 			const buPrefix = genXmlBulletPrefix(options.bullet)
-			const buIndent = ` marL="${options.indentLevel && options.indentLevel > 0 ? bulletMarL + bulletMarL * options.indentLevel : bulletMarL}" indent="-${bulletMarL}"`
+			const buIndent = genXmlBulletMarginIndent(options)
 
 			if (options.bullet.image && options.bullet._imageRId) {
 				// `a:buBlip` replaces the character or number bullet entirely
@@ -163,7 +184,9 @@ function genXmlParagraphProperties (textObj: ISlideObject | TextProps, isDefault
 				// NOTE: only `type: 'number'` is a distinct branch; any other `type` (e.g. 'bullet') falls through to the char-bullet cases below (issue #1432)
 				paragraphPropXml += buIndent
 				// auto-numbered bullets fall back to the major latin face when none is given
-				strXmlBullet = `${buPrefix}${options.bullet.fontFace ? '' : '<a:buFont typeface="+mj-lt"/>'}<a:buAutoNum type="${options.bullet.numberType || options.bullet.style || 'arabicPeriod'}" startAt="${options.bullet.numberStartAt || options.bullet.startAt || '1'
+				strXmlBullet = `${buPrefix}${options.bullet.fontFace ? '' : '<a:buFont typeface="+mj-lt"/>'}<a:buAutoNum type="${options.bullet.numberType || options.bullet.style || 'arabicPeriod'}" startAt="${
+					// ST_TextBulletStartAtNum is 1..32767
+					clampInt(Number(options.bullet.numberStartAt ?? options.bullet.startAt ?? 1), 1, 32767)
 				}"/>`
 			} else if (options.bullet.characterCode) {
 				let bulletCode = `&#x${options.bullet.characterCode};`
@@ -193,8 +216,7 @@ function genXmlParagraphProperties (textObj: ISlideObject | TextProps, isDefault
 				strXmlBullet = `${buPrefix}<a:buChar char="${BULLET_TYPES.DEFAULT}"/>`
 			}
 		} else if (options.bullet) {
-			paragraphPropXml += ` marL="${options.indentLevel && options.indentLevel > 0 ? bulletMarL + bulletMarL * options.indentLevel : bulletMarL
-			}" indent="-${bulletMarL}"`
+			paragraphPropXml += genXmlBulletMarginIndent(options)
 			strXmlBullet = `<a:buSzPct val="100000"/><a:buChar char="${BULLET_TYPES.DEFAULT}"/>`
 		} else if (!options.bullet) {
 			// We only add this when the user explicitely asks for no bullet, otherwise, it can override the master defaults!
@@ -230,9 +252,11 @@ function genXmlTextRunProperties (opts: ObjectOptions | TextPropsOptions, isDefa
 
 	// BEGIN runProperties (ex: `<a:rPr lang="en-US" sz="1600" b="1" dirty="0">`)
 	runProps += '<' + runPropsTag + ' lang="' + (opts.lang ? opts.lang : 'en-US') + '"' + (opts.lang ? ' altLang="en-US"' : '')
-	runProps += opts.fontSize ? ` sz="${Math.round(opts.fontSize * 100)}"` : '' // NOTE: Use round so sizes like '7.5' wont cause corrupt presentations
-	runProps += opts?.bold ? ` b="${opts.bold ? '1' : '0'}"` : ''
-	runProps += opts?.italic ? ` i="${opts.italic ? '1' : '0'}"` : ''
+	runProps += opts.fontSize ? ` sz="${fontSizeToSz(opts.fontSize)}"` : ''
+	if (opts?.bold === false) runProps += ' b="0"'
+	else if (opts?.bold) runProps += ' b="1"'
+	if (opts?.italic === false) runProps += ' i="0"'
+	else if (opts?.italic) runProps += ' i="1"'
 
 	if (opts?.strike === true) warnDeprecatedOnce('strike-boolean', '`strike: true` is deprecated - use `strike: "sngStrike"` (or `"dblStrike"`)')
 	runProps += opts?.strike ? ` strike="${typeof opts.strike === 'string' ? opts.strike : 'sngStrike'}"` : ''
@@ -263,7 +287,7 @@ function genXmlTextRunProperties (opts: ObjectOptions | TextPropsOptions, isDefa
 	// CT_TextCharacterProperties child order: ln, fill, effect, highlight, uLn, uFill, latin, ea, cs, sym
 	if (opts.color || opts.gradient || opts.fontFace || opts.fontFaceEa || opts.fontFaceCs || opts.fontFaceSym || opts.outline || opts.glow || opts.highlight || run.underlineLine || (typeof opts.underline === 'object' && opts.underline.color)) {
 		if (opts.outline && typeof opts.outline === 'object') {
-			runProps += `<a:ln w="${valToPts(opts.outline.size || 0.75)}">${genXmlColorSelection({
+			runProps += `<a:ln w="${valToLineWidth(opts.outline.size || 0.75)}">${genXmlColorSelection({
 				color: opts.outline.color || 'FFFFFF',
 				transparency: opts.outline.transparency,
 			})}</a:ln>`
@@ -273,7 +297,13 @@ function genXmlTextRunProperties (opts: ObjectOptions | TextPropsOptions, isDefa
 		else if (opts.color) runProps += genXmlColorSelection({ color: opts.color, transparency: opts.transparency })
 		const resolvedGlow = resolveGlowOptions(opts.glow)
 		if (resolvedGlow) runProps += `<a:effectLst>${createGlowElement(resolvedGlow)}</a:effectLst>`
-		if (opts.highlight) runProps += `<a:highlight>${createColorElement(opts.highlight)}</a:highlight>`
+		if (opts.highlight) {
+			const highlightColor = typeof opts.highlight === 'string' ? opts.highlight : opts.highlight.color
+			const highlightAlpha = typeof opts.highlight === 'object' && opts.highlight.transparency
+				? `<a:alpha val="${clampAlphaPct(opts.highlight.transparency)}"/>`
+				: ''
+			runProps += `<a:highlight>${createColorElement(highlightColor, highlightAlpha)}</a:highlight>`
+		}
 		if (run.underlineLine === 'text') runProps += '<a:uLnTx/>'
 		else if (run.underlineLine && typeof run.underlineLine === 'object') runProps += genXmlLine(run.underlineLine, 'a:uLn')
 		if (typeof opts.underline === 'object' && opts.underline.color) runProps += `<a:uFill>${genXmlColorSelection(opts.underline.color)}</a:uFill>`
@@ -730,7 +760,7 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 				// `glow` / softEdge / reflection belong on the shape effectLst (not per-run), unless set on the run itself
 				// `omml` is a run-level math payload — inheriting it would replace sibling plain-text runs
 				if (key === 'glow' || key === 'softEdge' || key === 'reflection' || key === 'shadow' || key === 'blur' || key === 'fillOverlay' || key === 'effectDag' || key === 'omml') return
-				if (key !== 'bullet' && !textOpts[key]) textOpts[key] = val
+				if (key !== 'bullet' && textOpts[key] === undefined) textOpts[key] = val
 			})
 
 			// D: Add formatted textrun
@@ -751,17 +781,17 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 			const ea = opts.fontFaceEa || opts.fontFace
 			const cs = opts.fontFaceCs || opts.fontFace
 			if (latin || ea || cs) {
-				strSlideXml += `<a:endParaRPr lang="${opts.lang || 'en-US'}"` + (opts.fontSize ? ` sz="${Math.round(opts.fontSize * 100)}"` : '') + ' dirty="0">'
+				strSlideXml += `<a:endParaRPr lang="${opts.lang || 'en-US'}"` + (opts.fontSize ? ` sz="${fontSizeToSz(opts.fontSize)}"` : '') + ' dirty="0">'
 				if (latin) strSlideXml += `<a:latin typeface="${encodeXmlEntities(latin)}" charset="0"/>`
 				if (ea) strSlideXml += `<a:ea typeface="${encodeXmlEntities(ea)}" charset="0"/>`
 				if (cs) strSlideXml += `<a:cs typeface="${encodeXmlEntities(cs)}" charset="0"/>`
 				strSlideXml += '</a:endParaRPr>'
 			} else {
-				strSlideXml += `<a:endParaRPr lang="${opts.lang || 'en-US'}"` + (opts.fontSize ? ` sz="${Math.round(opts.fontSize * 100)}"` : '') + ' dirty="0"/>'
+				strSlideXml += `<a:endParaRPr lang="${opts.lang || 'en-US'}"` + (opts.fontSize ? ` sz="${fontSizeToSz(opts.fontSize)}"` : '') + ' dirty="0"/>'
 			}
 		} else if (reqsClosingFontSize) {
 			// Empty [lineBreak] lines should not contain runProp, however, they need to specify fontSize in `endParaRPr`
-			strSlideXml += `<a:endParaRPr lang="${opts.lang || 'en-US'}"` + (opts.fontSize ? ` sz="${Math.round(opts.fontSize * 100)}"` : '') + ' dirty="0"/>'
+			strSlideXml += `<a:endParaRPr lang="${opts.lang || 'en-US'}"` + (opts.fontSize ? ` sz="${fontSizeToSz(opts.fontSize)}"` : '') + ' dirty="0"/>'
 		} else {
 			strSlideXml += `<a:endParaRPr lang="${opts.lang || 'en-US'}" dirty="0"/>` // Added 20180101 to address PPT-2007 issues
 		}

@@ -78,6 +78,12 @@ export interface DataOrPathProps {
 	 */
 	path?: string
 	/**
+	 * Explicit file extension (without leading dot)
+	 * - Useful when `path` is an extensionless URL (e.g., signed CDN URLs)
+	 * @example 'jpg'
+	 */
+	extn?: string
+	/**
 	 * base64-encoded string
 	 * - Useful for avoiding potential path/server issues
 	 *
@@ -965,6 +971,11 @@ export interface ShapeLineProps extends ShapeFillProps {
 	 */
 	cap?: 'flat' | 'sq' | 'rnd'
 	/**
+	 * Stroke alignment relative to the geometry path (`<a:ln>@algn`, ECMA-376 ST_PenAlignment)
+	 * - `'ctr'` (center), `'in'` (inset), `'out'` (outset)
+	 */
+	align?: 'in' | 'ctr' | 'out'
+	/**
 	 * Begin arrow type
 	 * @since v3.3.0
 	 */
@@ -1133,6 +1144,11 @@ export interface TextBaseProps {
 		 */
 		indent?: number
 		/**
+		 * Ratio applied to the bullet margin to compute hanging indent (`<a:pPr>@indent`)
+		 * @example 1 // hanging indent equals bullet margin
+		 */
+		hangingIndentRatio?: number
+		/**
 		 * Number type
 		 * @since v3.3.0
 		 * @example 'romanLcParenR' // roman numerals lower-case with paranthesis right
@@ -1225,10 +1241,11 @@ export interface TextBaseProps {
 	 */
 	fontSize?: number
 	/**
-	 * Text highlight color (hex format)
+	 * Text highlight color (hex format, or object with color and optional transparency 0-100)
 	 * @example 'FFFF00' // yellow
+	 * @example { color: 'FFFF00', transparency: 50 } // 50% transparent yellow
 	 */
-	highlight?: HexColor
+	highlight?: HexColor | { color: HexColor; transparency?: number }
 	/**
 	 * italic style
 	 * @default false
@@ -1486,6 +1503,23 @@ export interface ThemeProps {
 	 * @example ['1B1B1B','FFFFFF','44546A','E7E6E6','0B5FFF','ED7D31','A5A5A5','FFC000','5B9BD5','70AD47','0563C1','954F72']
 	 */
 	themeColors?: HexColor[]
+	/**
+	 * Theme name (`a:theme@name` and default `a:clrScheme@name`)
+	 * @default 'Office Theme'
+	 */
+	name?: string
+	/**
+	 * Font scheme name (`a:fontScheme@name`)
+	 * @default 'Office'
+	 */
+	fontSchemeName?: string
+	/**
+	 * Partial named color scheme slot overrides (hex with or without `#`).
+	 * Supported slots: `dk1`, `lt1`, `dk2`, `lt2`, `accent1`–`accent6`, `hlink`, `folHlink`.
+	 * Omitted slots keep the resolved `themeColors` or Office defaults.
+	 * @example { dk1: '1A1A1A', lt1: 'FFFFFF', accent1: 'FF5A00' }
+	 */
+	colors?: Partial<Record<string, HexColor>>
 	/**
 	 * Hyperlink scheme color (`a:hlink` / `a:srgbClr`) as 6-digit hex, with or without `#`.
 	 * Overrides `themeColors[10]` when both are set. Invalid values are ignored.
@@ -3169,7 +3203,7 @@ export interface IChartPropsAxisCat {
 	catAxisMinVal?: number
 	/** @since v3.11.0 */
 	catAxisMultiLevelLabels?: boolean
-	catAxisOrientation?: 'minMax'
+	catAxisOrientation?: 'minMax' | 'maxMin'
 	catAxisTitle?: string
 	catAxisTitleColor?: string
 	catAxisTitleFontFace?: string
@@ -3248,7 +3282,7 @@ export interface IChartPropsAxisVal {
 	valAxisMaxVal?: number
 	valAxisMinorTickMark?: ChartAxisTickMark
 	valAxisMinVal?: number
-	valAxisOrientation?: 'minMax'
+	valAxisOrientation?: 'minMax' | 'maxMin'
 	valAxisTitle?: string
 	valAxisTitleColor?: string
 	valAxisTitleFontFace?: string
@@ -3356,6 +3390,11 @@ export interface IChartPropsChartLine {
 }
 export interface IChartPropsChartPie {
 	dataNoEffects?: boolean
+	/**
+	 * Pie/doughnut slice explosion distance as a percentage (`<c:explosion val="..."/>`)
+	 * @example 10
+	 */
+	chartPieExplosion?: number
 	/**
 	 * MS-PPT > Format chart > Format Data Series > Series Options >  "Angle of first slice"
 	 * - angle (degrees)
@@ -3483,6 +3522,11 @@ export interface IChartPropsLegend {
 	legendFontFace?: string
 	legendFontSize?: number
 	legendPos?: 'b' | 'l' | 'r' | 't' | 'tr'
+	/**
+	 * Manual legend placement (`<c:layout><c:manualLayout>`) as fractions of chart area (0–1)
+	 * @example { x: 0.7, y: 0.1, w: 0.25, h: 0.5 }
+	 */
+	legendLayout?: { x?: number; y?: number; w?: number; h?: number }
 }
 export interface IChartPropsTitle extends TextBaseProps {
 	title?: string

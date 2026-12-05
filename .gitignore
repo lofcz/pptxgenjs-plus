@@ -20,8 +20,9 @@ doc_dist/
 docs/.rspress/
 /out
 
-### Auto-generated public types (Rslib dts bundle; built by `npm run build`)
-/types/index.d.ts
+### Auto-generated public types (Rslib dts bundle; built by `bun run build`)
+/types/*.d.ts
+/types/*.d.mts
 
 ### Library version emitted from package.json by plugin-package-version
 src/version.generated.ts

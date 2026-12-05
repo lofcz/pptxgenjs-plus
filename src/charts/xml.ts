@@ -17,7 +17,18 @@ import {
 	DEF_FONT_TITLE_SIZE,
 } from '../core-enums'
 import { IChartOptsLib, IOptsChartData, ISlideRelChart } from '../core-interfaces'
-import { createColorElement, encodeXmlEntities, genXmlColorSelection, getUuid, resolveDataLabelPosition, valToPts } from '../gen-utils'
+import {
+	clampAlphaPct,
+	clampInt,
+	clampLineWidth,
+	createColorElement,
+	encodeXmlEntities,
+	fontSizeToSz,
+	genXmlColorSelection,
+	getUuid,
+	resolveDataLabelPosition,
+	valToLineWidth,
+} from '../gen-utils'
 import { makeCatAxis, makeSerAxis, makeValAxis } from './axes'
 import { genXmlTitle } from './title'
 import {
@@ -77,7 +88,7 @@ export function makeXmlCharts (rel: ISlideRelChart): string {
          * @see: https://c-rex.net/projects/samples/ooxml/e1/Part4/OOXML_P4_DOCX_perspective_topic_ID0E6BUQB.html
          */
 		if (rel.opts._type === CHART_TYPE.BAR3D) {
-			strXml += `<c:view3D><c:rotX val="${rel.opts.v3DRotX}"/><c:rotY val="${rel.opts.v3DRotY}"/><c:rAngAx val="${!rel.opts.v3DRAngAx ? 0 : 1}"/><c:perspective val="${rel.opts.v3DPerspective}"/></c:view3D>`
+			strXml += `<c:view3D><c:rotX val="${clampInt(rel.opts.v3DRotX ?? 30, -90, 90)}"/><c:rotY val="${clampInt(rel.opts.v3DRotY ?? 30, 0, 360)}"/><c:rAngAx val="${!rel.opts.v3DRAngAx ? 0 : 1}"/><c:perspective val="${clampInt(rel.opts.v3DPerspective ?? 30, 0, 240)}"/></c:view3D>`
 		}
 
 		strXml += '<c:plotArea>'
@@ -100,8 +111,18 @@ export function makeXmlCharts (rel: ISlideRelChart): string {
 	}
 
 	// A: Create Chart XML -----------------------------------------------------------
+	const hiddenLegendIndices: number[] = []
 	if (Array.isArray(rel.opts._type)) {
+		let seriesIdx = 0
 		rel.opts._type.forEach(type => {
+			if (Array.isArray(type.data)) {
+				const hideSubchartLegend = type.options?.showLegend === false
+				type.data.forEach(obj => {
+					const idx = obj._dataIndex ?? seriesIdx
+					if (hideSubchartLegend) hiddenLegendIndices.push(idx)
+					seriesIdx++
+				})
+			}
 			const options = { ...rel.opts, ...type.options }
 			if (options.dataLabelPosition) {
 				options.dataLabelPosition = resolveDataLabelPosition(options.dataLabelPosition, type.type, options.barGrouping) as typeof options.dataLabelPosition
@@ -176,7 +197,7 @@ export function makeXmlCharts (rel: ISlideRelChart): string {
 			strXml += '   <a:lstStyle/>'
 			strXml += '   <a:p>'
 			strXml += '     <a:pPr rtl="0">'
-			strXml += `       <a:defRPr sz="${Math.round((rel.opts.dataTableFontSize || DEF_FONT_SIZE) * 100)}" b="0" i="0" u="none" strike="noStrike" kern="1200" baseline="0">`
+			strXml += `       <a:defRPr sz="${fontSizeToSz(rel.opts.dataTableFontSize || DEF_FONT_SIZE)}" b="0" i="0" u="none" strike="noStrike" kern="1200" baseline="0">`
 			strXml += '         <a:solidFill><a:schemeClr val="tx1"><a:lumMod val="65000"/><a:lumOff val="35000"/></a:schemeClr></a:solidFill>'
 			strXml += '         <a:latin typeface="+mn-lt"/>'
 			strXml += '         <a:ea typeface="+mn-ea"/>'
@@ -198,7 +219,7 @@ export function makeXmlCharts (rel: ISlideRelChart): string {
 
 		// OPTION: Border
 		strXml += rel.opts.plotArea?.border
-			? `<a:ln w="${valToPts(rel.opts.plotArea?.border?.pt)}" cap="flat">${genXmlColorSelection(rel.opts.plotArea?.border?.color)}</a:ln>`
+			? `<a:ln w="${valToLineWidth(rel.opts.plotArea?.border?.pt ?? 0)}" cap="flat">${genXmlColorSelection(rel.opts.plotArea?.border?.color)}</a:ln>`
 			: '<a:ln><a:noFill/></a:ln>'
 
 		// Close shapeProp/plotArea before Legend
@@ -211,7 +232,27 @@ export function makeXmlCharts (rel: ISlideRelChart): string {
 		if (rel.opts.showLegend) {
 			strXml += '<c:legend>'
 			strXml += '<c:legendPos val="' + rel.opts.legendPos + '"/>'
-			// strXml += '<c:layout/>'
+			// ECMA-376 CT_Legend sequence: legendPos -> legendEntry* -> layout -> overlay -> spPr -> txPr
+			hiddenLegendIndices.forEach(idx => {
+				strXml += `<c:legendEntry><c:idx val="${idx}"/><c:delete val="1"/></c:legendEntry>`
+			})
+			if (rel.opts.legendLayout) {
+				const { x, y, w, h } = rel.opts.legendLayout
+				const hasX = typeof x === 'number' && Number.isFinite(x)
+				const hasY = typeof y === 'number' && Number.isFinite(y)
+				const hasW = typeof w === 'number' && Number.isFinite(w)
+				const hasH = typeof h === 'number' && Number.isFinite(h)
+				if (hasX || hasY || hasW || hasH) {
+					strXml += '<c:layout><c:manualLayout>'
+					if (hasX) strXml += '<c:xMode val="edge"/>'
+					if (hasY) strXml += '<c:yMode val="edge"/>'
+					if (hasX) strXml += `<c:x val="${x}"/>`
+					if (hasY) strXml += `<c:y val="${y}"/>`
+					if (hasW) strXml += `<c:w val="${w}"/>`
+					if (hasH) strXml += `<c:h val="${h}"/>`
+					strXml += '</c:manualLayout></c:layout>'
+				}
+			}
 			strXml += '<c:overlay val="0"/>'
 			if (rel.opts.legendFontFace || rel.opts.legendFontSize || rel.opts.legendColor) {
 				strXml += '<c:txPr>'
@@ -219,7 +260,7 @@ export function makeXmlCharts (rel: ISlideRelChart): string {
 				strXml += '  <a:lstStyle/>'
 				strXml += '  <a:p>'
 				strXml += '    <a:pPr>'
-				strXml += rel.opts.legendFontSize ? `<a:defRPr sz="${Math.round(Number(rel.opts.legendFontSize) * 100)}">` : '<a:defRPr>'
+				strXml += rel.opts.legendFontSize ? `<a:defRPr sz="${fontSizeToSz(Number(rel.opts.legendFontSize))}">` : '<a:defRPr>'
 				if (rel.opts.legendColor) strXml += genXmlColorSelection(rel.opts.legendColor)
 				if (rel.opts.legendFontFace) strXml += '<a:latin typeface="' + encodeXmlEntities(rel.opts.legendFontFace) + '"/>'
 				if (rel.opts.legendFontFace) strXml += '<a:ea    typeface="' + encodeXmlEntities(rel.opts.legendFontFace) + '"/>'
@@ -246,7 +287,7 @@ export function makeXmlCharts (rel: ISlideRelChart): string {
 		? genXmlColorSelection(rel.opts.chartArea.fill)
 		: '<a:noFill/>'
 	strXml += rel.opts.chartArea?.border
-		? `<a:ln w="${valToPts(rel.opts.chartArea?.border?.pt)}" cap="flat">${genXmlColorSelection(rel.opts.chartArea?.border?.color)}</a:ln>`
+		? `<a:ln w="${valToLineWidth(rel.opts.chartArea?.border?.pt ?? 0)}" cap="flat">${genXmlColorSelection(rel.opts.chartArea?.border?.color)}</a:ln>`
 		: '<a:ln><a:noFill/></a:ln>'
 	strXml += '  <a:effectLst/>'
 	strXml += '</c:spPr>'
@@ -280,7 +321,7 @@ export function makeXmlCharts (rel: ISlideRelChart): string {
  */
 function genXmlDataLabelDefRPr (opts: IChartOptsLib): string {
 	return (
-		`<a:defRPr sz="${Math.round((opts.dataLabelFontSize || DEF_FONT_SIZE) * 100)}" b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" u="none" strike="noStrike">` +
+		`<a:defRPr sz="${fontSizeToSz(opts.dataLabelFontSize || DEF_FONT_SIZE)}" b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" u="none" strike="noStrike">` +
 		`<a:solidFill>${createColorElement(opts.dataLabelColor || DEF_FONT_COLOR)}</a:solidFill>` +
 		`<a:latin typeface="${encodeXmlEntities(opts.dataLabelFontFace) || 'Arial'}"/>` +
 		'</a:defRPr>'
@@ -292,7 +333,7 @@ function genXmlDataLabelDefRPr (opts: IChartOptsLib): string {
  * Escapes text and applies data-label font options.
  */
 function genXmlDataLabelRichText (text: string, opts: IChartOptsLib): string {
-	const sz = Math.round((opts.dataLabelFontSize || DEF_FONT_SIZE) * 100)
+	const sz = fontSizeToSz(opts.dataLabelFontSize || DEF_FONT_SIZE)
 	const lang = opts.lang || 'en-US'
 	let xml = '<c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r>'
 	xml += `<a:rPr lang="${lang}" dirty="0" sz="${sz}" b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}">`
@@ -402,9 +443,9 @@ function makeChartType (
 		case CHART_TYPE.RADAR:
 			// 1: Start Chart
 			strXml += `<c:${chartType}Chart>`
-			// Area charts: `c:grouping` / ST_Grouping (ECMA-376 §5.7.2.76 / §5.7.3.17).
+			// Area and line charts: `c:grouping` / ST_Grouping (ECMA-376 §5.7.2.76 / §5.7.2.97 / §5.7.3.17).
 			// `barGrouping` is the public option name; the element is not `c:barGrouping` (that is ST_BarGrouping on bar charts).
-			if (chartType === CHART_TYPE.AREA) {
+			if (chartType === CHART_TYPE.AREA || chartType === CHART_TYPE.LINE) {
 				strXml += '<c:grouping val="' + resolveAreaGrouping(opts.barGrouping) + '"/>'
 			}
 
@@ -476,7 +517,7 @@ function makeChartType (
 				if (seriesColor === 'transparent') {
 					strXml += '<a:noFill/>'
 				} else if (opts.chartColorsOpacity) {
-					strXml += '<a:solidFill>' + createColorElement(seriesColor, `<a:alpha val="${Math.round(opts.chartColorsOpacity * 1000)}"/>`) + '</a:solidFill>'
+					strXml += '<a:solidFill>' + createColorElement(seriesColor, `<a:alpha val="${clampAlphaPct(100 - opts.chartColorsOpacity)}"/>`) + '</a:solidFill>'
 				} else {
 					strXml += '<a:solidFill>' + createColorElement(seriesColor) + '</a:solidFill>'
 				}
@@ -485,11 +526,11 @@ function makeChartType (
 					if (opts.lineSize === 0) {
 						strXml += '<a:ln><a:noFill/></a:ln>'
 					} else {
-						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="${createLineCap(opts.lineCap)}"><a:solidFill>${createColorElement(seriesColor)}</a:solidFill>`
+						strXml += `<a:ln w="${valToLineWidth(opts.lineSize ?? 0)}" cap="${createLineCap(opts.lineCap)}"><a:solidFill>${createColorElement(seriesColor)}</a:solidFill>`
 						strXml += '<a:prstDash val="' + resolveSeriesLineDash(obj.lineDash, opts.lineDash) + '"/><a:round/></a:ln>'
 					}
 				} else if (opts.dataBorder) {
-					strXml += `<a:ln w="${valToPts(opts.dataBorder.pt)}" cap="${createLineCap(opts.lineCap)}"><a:solidFill>${createColorElement(opts.dataBorder.color)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
+					strXml += `<a:ln w="${valToLineWidth(opts.dataBorder.pt ?? 0)}" cap="${createLineCap(opts.lineCap)}"><a:solidFill>${createColorElement(opts.dataBorder.color)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
 				}
 
 				strXml += createShadowElement(resolveShadowOptions(opts.shadow))
@@ -508,9 +549,7 @@ function makeChartType (
 					strXml += `<c:numFmt formatCode="${encodeXmlEntities(opts.dataLabelFormatCode) || 'General'}" sourceLinked="0"/>`
 					if (opts.dataLabelBkgrdColors) strXml += `<c:spPr><a:solidFill>${createColorElement(seriesColor)}</a:solidFill></c:spPr>`
 					strXml += '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>'
-					strXml += `<a:defRPr b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" strike="noStrike" sz="${Math.round(
-						(opts.dataLabelFontSize || DEF_FONT_SIZE) * 100
-					)}" u="none">`
+					strXml += `<a:defRPr b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" strike="noStrike" sz="${fontSizeToSz(opts.dataLabelFontSize || DEF_FONT_SIZE)}" u="none">`
 					strXml += `<a:solidFill>${createColorElement(opts.dataLabelColor || DEF_FONT_COLOR)}</a:solidFill>`
 					strXml += `<a:latin typeface="${encodeXmlEntities(opts.dataLabelFontFace) || 'Arial'}"/>`
 					strXml += '</a:defRPr></a:pPr></a:p></c:txPr>'
@@ -528,7 +567,7 @@ function makeChartType (
 				if (chartType === CHART_TYPE.LINE || chartType === CHART_TYPE.RADAR) {
 					strXml += '<c:marker>'
 					strXml += '  <c:symbol val="' + opts.lineDataSymbol + '"/>'
-					if (opts.lineDataSymbolSize) strXml += `<c:size val="${opts.lineDataSymbolSize}"/>` // Defaults to "auto" otherwise (but this is usually too small, so there is a default)
+					if (opts.lineDataSymbolSize) strXml += `<c:size val="${clampInt(opts.lineDataSymbolSize, 2, 72)}"/>` // Defaults to "auto" otherwise (but this is usually too small, so there is a default)
 					strXml += '  <c:spPr>'
 					// NateRadebaugh/transparent-markers: `'transparent'` → noFill (same as series fill)
 					{
@@ -537,7 +576,7 @@ function makeChartType (
 							? '    <a:noFill/>'
 							: `    <a:solidFill>${createColorElement(markerColor)}</a:solidFill>`
 					}
-					strXml += `    <a:ln w="${opts.lineDataSymbolLineSize}" cap="flat"><a:solidFill>${createColorElement(opts.lineDataSymbolLineColor || seriesColor)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
+					strXml += `    <a:ln w="${clampLineWidth(opts.lineDataSymbolLineSize ?? 0)}" cap="flat"><a:solidFill>${createColorElement(opts.lineDataSymbolLineColor || seriesColor)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
 					strXml += '    <a:effectLst/>'
 					strXml += '  </c:spPr>'
 					strXml += '</c:marker>'
@@ -657,7 +696,7 @@ function makeChartType (
 				strXml += '      <a:bodyPr/>'
 				strXml += '      <a:lstStyle/>'
 				strXml += '      <a:p><a:pPr>'
-				strXml += `        <a:defRPr b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" strike="noStrike" sz="${Math.round((opts.dataLabelFontSize || DEF_FONT_SIZE) * 100)}" u="none">`
+				strXml += `        <a:defRPr b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" strike="noStrike" sz="${fontSizeToSz(opts.dataLabelFontSize || DEF_FONT_SIZE)}" u="none">`
 				strXml += '          <a:solidFill>' + createColorElement(opts.dataLabelColor || DEF_FONT_COLOR) + '</a:solidFill>'
 				strXml += '          <a:latin typeface="' + (encodeXmlEntities(opts.dataLabelFontFace) || 'Arial') + '"/>'
 				strXml += '        </a:defRPr>'
@@ -676,21 +715,21 @@ function makeChartType (
 
 			// 4: Add more chart options (gapWidth, line Marker, etc.)
 			if (chartType === CHART_TYPE.BAR) {
-				strXml += `  <c:gapWidth val="${opts.barGapWidthPct}"/>`
+				strXml += `  <c:gapWidth val="${clampInt(opts.barGapWidthPct ?? 150, 0, 500)}"/>`
 				// istevkovski/prioritize-overlap: honor barOverlapPct even when grouping is stacked
 				// (also treat 0 as explicit — upstream used a truthy check that skipped 0)
 				{
 					const overlap =
 						typeof opts.barOverlapPct === 'number'
-							? opts.barOverlapPct
+							? clampInt(opts.barOverlapPct, -100, 100)
 							: (opts.barGrouping || '').includes('tacked')
 								? 100
 								: 0
 					strXml += `  <c:overlap val="${overlap}"/>`
 				}
 			} else if (chartType === CHART_TYPE.BAR3D) {
-				strXml += `  <c:gapWidth val="${opts.barGapWidthPct}"/>`
-				strXml += `  <c:gapDepth val="${opts.barGapDepthPct}"/>`
+				strXml += `  <c:gapWidth val="${clampInt(opts.barGapWidthPct ?? 150, 0, 500)}"/>`
+				strXml += `  <c:gapDepth val="${clampInt(opts.barGapDepthPct ?? 150, 0, 500)}"/>`
 				strXml += '  <c:shape val="' + opts.bar3DShape + '"/>'
 			} else if (chartType === CHART_TYPE.LINE) {
 				strXml += '  <c:marker val="1"/>'
@@ -744,7 +783,7 @@ function makeChartType (
 					if (tmpSerColor === 'transparent') {
 						strXml += '<a:noFill/>'
 					} else if (opts.chartColorsOpacity) {
-						strXml += '<a:solidFill>' + createColorElement(tmpSerColor, '<a:alpha val="' + Math.round(opts.chartColorsOpacity * 1000).toString() + '"/>') + '</a:solidFill>'
+						strXml += '<a:solidFill>' + createColorElement(tmpSerColor, `<a:alpha val="${clampAlphaPct(100 - opts.chartColorsOpacity)}"/>`) + '</a:solidFill>'
 					} else {
 						strXml += '<a:solidFill>' + createColorElement(tmpSerColor) + '</a:solidFill>'
 					}
@@ -752,7 +791,7 @@ function makeChartType (
 					if (opts.lineSize === 0) {
 						strXml += '<a:ln><a:noFill/></a:ln>'
 					} else {
-						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="${createLineCap(opts.lineCap)}"><a:solidFill>${createColorElement(tmpSerColor)}</a:solidFill>`
+						strXml += `<a:ln w="${valToLineWidth(opts.lineSize ?? 0)}" cap="${createLineCap(opts.lineCap)}"><a:solidFill>${createColorElement(tmpSerColor)}</a:solidFill>`
 						strXml += `<a:prstDash val="${resolveSeriesLineDash(obj.lineDash, opts.lineDash)}"/><a:round/></a:ln>`
 					}
 
@@ -767,7 +806,7 @@ function makeChartType (
 					strXml += '  <c:symbol val="' + opts.lineDataSymbol + '"/>'
 					if (opts.lineDataSymbolSize) {
 						// Defaults to "auto" otherwise (but this is usually too small, so there is a default)
-						strXml += `<c:size val="${opts.lineDataSymbolSize}"/>`
+						strXml += `<c:size val="${clampInt(opts.lineDataSymbolSize, 2, 72)}"/>`
 					}
 					strXml += '<c:spPr>'
 					// NateRadebaugh/transparent-markers: `'transparent'` → noFill (same as series fill)
@@ -777,7 +816,7 @@ function makeChartType (
 							? '<a:noFill/>'
 							: `<a:solidFill>${createColorElement(markerColor)}</a:solidFill>`
 					}
-					strXml += `<a:ln w="${opts.lineDataSymbolLineSize}" cap="flat"><a:solidFill>${createColorElement(opts.lineDataSymbolLineColor || obj.color || chartColors[colorIndex % chartColors.length])}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
+					strXml += `<a:ln w="${clampLineWidth(opts.lineDataSymbolLineSize ?? 0)}" cap="flat"><a:solidFill>${createColorElement(opts.lineDataSymbolLineColor || obj.color || chartColors[colorIndex % chartColors.length])}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
 					strXml += '<a:effectLst/>'
 					strXml += '</c:spPr>'
 					strXml += '</c:marker>'
@@ -974,7 +1013,7 @@ function makeChartType (
 				strXml += '      <a:bodyPr/>'
 				strXml += '      <a:lstStyle/>'
 				strXml += '      <a:p><a:pPr>'
-				strXml += `        <a:defRPr b="${opts.dataLabelFontBold ? '1' : '0'}" i="${opts.dataLabelFontItalic ? '1' : '0'}" strike="noStrike" sz="${Math.round((opts.dataLabelFontSize || DEF_FONT_SIZE) * 100)}" u="none">`
+				strXml += `        <a:defRPr b="${opts.dataLabelFontBold ? '1' : '0'}" i="${opts.dataLabelFontItalic ? '1' : '0'}" strike="noStrike" sz="${fontSizeToSz(opts.dataLabelFontSize || DEF_FONT_SIZE)}" u="none">`
 				strXml += '          <a:solidFill>' + createColorElement(opts.dataLabelColor || DEF_FONT_COLOR) + '</a:solidFill>'
 				strXml += '          <a:latin typeface="' + (encodeXmlEntities(opts.dataLabelFontFace) || 'Arial') + '"/>'
 				strXml += '        </a:defRPr>'
@@ -1040,7 +1079,7 @@ function makeChartType (
 					if (tmpSerColor === 'transparent') {
 						strXml += '<a:noFill/>'
 					} else if (opts.chartColorsOpacity) {
-						strXml += `<a:solidFill>${createColorElement(tmpSerColor, '<a:alpha val="' + Math.round(opts.chartColorsOpacity * 1000).toString() + '"/>')}</a:solidFill>`
+						strXml += `<a:solidFill>${createColorElement(tmpSerColor, `<a:alpha val="${clampAlphaPct(100 - opts.chartColorsOpacity)}"/>`)}</a:solidFill>`
 					} else {
 						strXml += '<a:solidFill>' + createColorElement(tmpSerColor) + '</a:solidFill>'
 					}
@@ -1048,9 +1087,9 @@ function makeChartType (
 					if (opts.lineSize === 0) {
 						strXml += '<a:ln><a:noFill/></a:ln>'
 					} else if (opts.dataBorder) {
-						strXml += `<a:ln w="${valToPts(opts.dataBorder.pt)}" cap="flat"><a:solidFill>${createColorElement(opts.dataBorder.color)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
+						strXml += `<a:ln w="${valToLineWidth(opts.dataBorder.pt ?? 0)}" cap="flat"><a:solidFill>${createColorElement(opts.dataBorder.color)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
 					} else {
-						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="flat"><a:solidFill>${createColorElement(tmpSerColor)}</a:solidFill>`
+						strXml += `<a:ln w="${valToLineWidth(opts.lineSize ?? 0)}" cap="flat"><a:solidFill>${createColorElement(tmpSerColor)}</a:solidFill>`
 						strXml += `<a:prstDash val="${resolveSeriesLineDash(obj.lineDash, opts.lineDash)}"/><a:round/></a:ln>`
 					}
 
@@ -1121,9 +1160,7 @@ function makeChartType (
 				strXml += '<c:dLbls>'
 				strXml += `<c:numFmt formatCode="${encodeXmlEntities(opts.dataLabelFormatCode) || 'General'}" sourceLinked="0"/>`
 				strXml += '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>'
-				strXml += `<a:defRPr b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" strike="noStrike" sz="${Math.round(
-					Math.round(opts.dataLabelFontSize || DEF_FONT_SIZE) * 100
-				)}" u="none">`
+				strXml += `<a:defRPr b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" strike="noStrike" sz="${fontSizeToSz(opts.dataLabelFontSize || DEF_FONT_SIZE)}" u="none">`
 				strXml += `<a:solidFill>${createColorElement(opts.dataLabelColor || DEF_FONT_COLOR)}</a:solidFill>`
 				strXml += `<a:latin typeface="${encodeXmlEntities(opts.dataLabelFontFace) || 'Arial'}"/>`
 				strXml += '</a:defRPr></a:pPr></a:p></c:txPr>'
@@ -1194,7 +1231,9 @@ function makeChartType (
 				strXml += createShadowElement(resolveShadowOptions(opts.shadow))
 			}
 			strXml += '  </c:spPr>'
-			// strXml += '<c:explosion val="0"/>'
+			if (typeof opts.chartPieExplosion === 'number' && Number.isFinite(opts.chartPieExplosion) && opts.chartPieExplosion > 0) {
+				strXml += `<c:explosion val="${clampInt(opts.chartPieExplosion, 0, 1000)}"/>`
+			}
 
 			// 2: "Data Point" block for every data row
 			chartDataLabels[0].forEach((_label, idx) => {
@@ -1206,7 +1245,7 @@ function makeChartType (
 					chartColors[idx + 1 > chartColors.length ? Math.floor(Math.random() * chartColors.length) : idx]
 				)}</a:solidFill>`
 				if (opts.dataBorder) {
-					strXml += `<a:ln w="${valToPts(opts.dataBorder.pt)}" cap="flat"><a:solidFill>${createColorElement(
+					strXml += `<a:ln w="${valToLineWidth(opts.dataBorder.pt ?? 0)}" cap="flat"><a:solidFill>${createColorElement(
 						opts.dataBorder.color
 					)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
 				}
@@ -1224,7 +1263,7 @@ function makeChartType (
 			strXml += '      <a:lstStyle/>'
 			strXml += '      <a:p>'
 			strXml += '        <a:pPr>'
-			strXml += `          <a:defRPr sz="${Math.round((opts.dataLabelFontSize || DEF_FONT_SIZE) * 100)}" b="${opts.dataLabelFontBold ? '1' : '0'}" i="${opts.dataLabelFontItalic ? '1' : '0'}" u="none" strike="noStrike">`
+			strXml += `          <a:defRPr sz="${fontSizeToSz(opts.dataLabelFontSize || DEF_FONT_SIZE)}" b="${opts.dataLabelFontBold ? '1' : '0'}" i="${opts.dataLabelFontItalic ? '1' : '0'}" u="none" strike="noStrike">`
 			strXml += `            <a:solidFill>${createColorElement(opts.dataLabelColor || DEF_FONT_COLOR)}</a:solidFill><a:latin typeface="${encodeXmlEntities(opts.dataLabelFontFace) || 'Arial'}"/>`
 			strXml += '          </a:defRPr>'
 			strXml += '        </a:pPr>'
@@ -1269,8 +1308,8 @@ function makeChartType (
 
 			// 4: Close "SERIES"
 			strXml += '  </c:ser>'
-			strXml += `  <c:firstSliceAng val="${opts.firstSliceAng ? Math.round(opts.firstSliceAng) : 0}"/>`
-			if (chartType === CHART_TYPE.DOUGHNUT) strXml += `<c:holeSize val="${typeof opts.holeSize === 'number' ? opts.holeSize : '50'}"/>`
+			strXml += `  <c:firstSliceAng val="${clampInt(opts.firstSliceAng ?? 0, 0, 360)}"/>`
+			if (chartType === CHART_TYPE.DOUGHNUT) strXml += `<c:holeSize val="${clampInt(typeof opts.holeSize === 'number' ? opts.holeSize : 50, 1, 90)}"/>`
 			strXml += '</c:' + chartType + 'Chart>'
 
 			// Done with Doughnut/Pie

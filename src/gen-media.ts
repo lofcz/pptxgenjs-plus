@@ -14,6 +14,85 @@ import { applySvgFillColor, applySvgFillToDataUrl, base64ToBytes, binaryStringTo
 /** Images are measured in pixels; PowerPoint slide dimensions are inches at 96 DPI */
 const IMAGE_DPI = 96
 
+type ImageDedupeEntry = { data: string; target: string }
+type ImageDedupeBuckets = Map<string, ImageDedupeEntry[]>
+
+/**
+ * Deck-scoped content-hash buckets keyed by `target._allocChartId` (shared across all slides,
+ * layouts, and master in one `PptxGenJS` instance) so identical raster images share one OPC media
+ * part across the entire deck without leaking across presentations.
+ */
+const deckImageBuckets = new WeakMap<object, ImageDedupeBuckets>()
+
+function getDeckImageBuckets (target: PresSlide | SlideLayout): ImageDedupeBuckets {
+	const deckKey: object = target._allocChartId ?? target
+	let buckets = deckImageBuckets.get(deckKey)
+	if (!buckets) {
+		buckets = new Map<string, ImageDedupeEntry[]>()
+		deckImageBuckets.set(deckKey, buckets)
+	}
+	return buckets
+}
+
+function isDedupeImageRel (rel: ISlideRelMedia): boolean {
+	if (!rel || rel.isLinked || rel.isSvgPng) return false
+	if (typeof rel.data !== 'string' || !rel.data || rel.data === IMG_BROKEN) return false
+	const type = typeof rel.type === 'string' ? rel.type.toLowerCase() : ''
+	const extn = typeof rel.extn === 'string' ? rel.extn.toLowerCase() : ''
+	if (extn === 'svg' || type === 'image/svg+xml') return false
+	return type === 'image' || type.startsWith('image/')
+}
+
+function getRelDataBody (data: string): string {
+	const commaIdx = data.indexOf(',')
+	return commaIdx >= 0 ? data.substring(commaIdx + 1) : data
+}
+
+function fnv1aHash (str: string): string {
+	let hash = 2166136261
+	for (let idx = 0; idx < str.length; idx++) {
+		hash ^= str.charCodeAt(idx)
+		hash = Math.imul(hash, 16777619)
+	}
+	return (hash >>> 0).toString(16)
+}
+
+/**
+ * Deduplicate one raster image relationship against the deck-scoped content-hash table.
+ * When an identical image payload already exists on any slide/layout in this presentation,
+ * rewrites `rel.Target` to reuse the existing OPC media part and marks `rel.isDuplicate = true`
+ * while keeping `rel.rId` and `rel.data` intact.
+ */
+export function dedupeImageMediaRel (target: PresSlide | SlideLayout, rel: ISlideRelMedia): void {
+	if (!isDedupeImageRel(rel)) return
+	const body = getRelDataBody(rel.data as string)
+	if (!body) return
+
+	const normExtn = (rel.extn || 'png').toLowerCase() === 'jpg' ? 'jpeg' : (rel.extn || 'png').toLowerCase()
+	const key = `${normExtn}|${body.length}|${fnv1aHash(body)}`
+	const buckets = getDeckImageBuckets(target)
+	const bucket = buckets.get(key) ?? []
+	const existing = bucket.find(entry => entry.data === body)
+
+	if (existing) {
+		if (existing.target !== rel.Target) {
+			rel.isDuplicate = true
+			rel.Target = existing.target
+		}
+	} else {
+		bucket.push({ data: body, target: rel.Target })
+		buckets.set(key, bucket)
+	}
+}
+
+/**
+ * Deduplicate all resolved raster image relationships on a slide/layout deck-wide.
+ * Runs after `encodeSlideMediaRels` resolves so path-loaded images are deduplicated too.
+ */
+export function dedupeSlideMediaRels (layout: PresSlide | SlideLayout): void {
+	;(layout._relsMedia ?? []).forEach(rel => dedupeImageMediaRel(layout, rel))
+}
+
 type NodeMediaModules = {
 	fs?: typeof import('node:fs')
 	https?: typeof import('node:https')
@@ -99,6 +178,10 @@ export function getImagePixelSize (base64Data: unknown): { w: number, h: number 
  * @param {PresSlide | SlideLayout} layout - slide layout
  */
 export function applyNaturalImageSizes(layout: PresSlide | SlideLayout): void {
+	// Media bytes for path-based images are now loaded; deduplicate identical raster payloads deck-wide
+	// before slide/layout `.rels` and zip parts are emitted.
+	dedupeSlideMediaRels(layout)
+
 	layout._slideObjects
 		.filter(obj => obj._type === SLIDE_OBJECT_TYPES.image && obj.options?._sizeFromImage)
 		.forEach(obj => {

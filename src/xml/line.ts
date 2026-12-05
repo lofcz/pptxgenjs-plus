@@ -7,7 +7,9 @@
 
 import { ARROW_SIZES, COMPOUND_TYPES } from '../core-enums'
 import { LineArrowSize, ShapeLineProps } from '../core-interfaces'
-import { genXmlColorSelection, valToPts } from '../gen-utils'
+import { genXmlColorSelection, valToLineWidth } from '../gen-utils'
+
+const LINE_ALIGNS = new Set(['in', 'ctr', 'out'])
 
 /**
  * Create a line element
@@ -16,17 +18,26 @@ import { genXmlColorSelection, valToPts } from '../gen-utils'
  * @return {string} XML
  */
 export function genXmlLine (line: ShapeLineProps, tag = 'a:ln'): string {
-	// ECMA-376 §5.1.2.1.34: `<a:ln>` carries `w`, `cap`, and `cmpd` attributes
+	// Explicit "no stroke" — emit `<a:noFill/>` so PowerPoint/Slides do not fall back to theme stroke
+	if (line.type === 'none') {
+		return `<${tag}><a:noFill/></${tag}>`
+	}
+
+	// ECMA-376 §5.1.2.1.34: `<a:ln>` carries `w`, `cap`, `cmpd`, and `algn` attributes
 	const cap = line.cap && ['flat', 'sq', 'rnd'].includes(line.cap) ? ` cap="${line.cap}"` : ''
 	const compound = COMPOUND_TYPES.has(String(line.compound)) ? ` cmpd="${String(line.compound)}"` : ''
 	if (line.compound && !COMPOUND_TYPES.has(String(line.compound))) {
 		console.warn(`[pptxgenjs] line \`compound\` must be one of ${[...COMPOUND_TYPES].join(', ')} - "${String(line.compound)}" ignored`)
 	}
+	const align = line.align && LINE_ALIGNS.has(line.align) ? ` algn="${line.align}"` : ''
+	if (line.align && !LINE_ALIGNS.has(line.align)) {
+		console.warn(`[pptxgenjs] line \`align\` must be 'in' | 'ctr' | 'out' - "${String(line.align)}" ignored`)
+	}
 
-	const attrs = (line.width ? ` w="${valToPts(line.width)}"` : '') + cap + compound
+	const attrs = (line.width ? ` w="${valToLineWidth(line.width)}"` : '') + cap + compound + align
 	let xml = `<${tag}${attrs}>`
 	const hasGrad = !!(line.gradient || line.type === 'gradient' || line.type === 'linearGradient')
-	if (line.type !== 'none' && (line.color || hasGrad)) {
+	if (line.color || hasGrad) {
 		xml += genXmlColorSelection(hasGrad && !line.type ? { ...line, type: 'gradient' } : line)
 	}
 
