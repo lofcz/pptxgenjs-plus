@@ -1708,6 +1708,13 @@ export interface ImageProps extends PositionProps, DataOrPathProps, ObjectNamePr
 		y?: Coord
 	}
 	/**
+	 * Direct percentage crop insets (`<a:srcRect l="..." t="..." r="..." b="..."/>`, ECMA-376 §5.1.10.55).
+	 * Each side is a percentage (`0..100`) of the source image to crop away (1% = 1000 in DrawingML
+	 * `ST_Percentage` units, where `100000` = 100%). Preserves the exact image box `w`/`h` (`<a:ext>`).
+	 * @example { l: 21.88, r: 21.87 }
+	 */
+	crop?: { l?: number, t?: number, r?: number, b?: number }
+	/**
 	 * Transparency (percent)
 	 * - MS-PPT > Format Picture > Picture > Picture Transparency > Transparency
 	 * - range: 0-100
@@ -2724,6 +2731,16 @@ export interface TextPropsOptions extends PositionProps, DataOrPathProps, TextBa
 	 */
 	fit?: 'none' | 'shrink' | 'resize' | { type: 'shrink'; fontScale?: number; lnSpcReduction?: number }
 	/**
+	 * Explicit font scaling percentage (`1..100`) emitted as `fontScale` on `<a:normAutofit>`
+	 * when `fit: 'shrink'` is set (ECMA-376 §5.1.5.1.3; `100` = `100000`).
+	 */
+	fontScale?: number
+	/**
+	 * Explicit line spacing reduction percentage (`0..100`) emitted as `lnSpcReduction` on
+	 * `<a:normAutofit>` when `fit: 'shrink'` is set (ECMA-376 §5.1.5.1.3; `20` = `20000`).
+	 */
+	lnSpcReduction?: number
+	/**
 	 * Shape fill
 	 * @example { color:'FF0000' } // hex color (red)
 	 * @example { color:'0088CC', transparency:50 } // hex color, 50% transparent
@@ -2883,15 +2900,33 @@ export interface TextPropsOptions extends PositionProps, DataOrPathProps, TextBa
 	horzOverflow?: 'overflow' | 'clip'
 	/**
 	 * Prebuilt Office Math (OMML) fragment for this text run.
-	 * Emitted as PowerPoint math: `<a14:m><m:oMath>…</m:oMath></a14:m>` interleaved
-	 * with surrounding `<a:r>` text runs. Bare `m:oMath` (without `a14:m`) is
-	 * silently stripped by PowerPoint on open — the library wraps it for you.
+	 * Emitted as spec-valid MCE `<mc:AlternateContent><mc:Choice Requires="a14"><a14:m><m:oMathPara>…</m:oMathPara></a14:m></mc:Choice><mc:Fallback>…</mc:Fallback></mc:AlternateContent>`
+	 * interleaved with surrounding `<a:r>` text runs. Bare `m:oMath` (without `a14:m` + `m:oMathPara`) is
+	 * stripped or fails schema validation — the library normalizes and wraps it for you.
 	 * Callers convert LaTeX/MathML → OMML themselves (e.g. MathLive + mathml2omml).
 	 * Use `text: ''` for math-only runs; surrounding runs can still hold plain text.
 	 * @example { text: '', options: { omml: '<m:oMath xmlns:m="…">…</m:oMath>' } }
 	 * @since v4.1.0
 	 */
 	omml?: string
+	/**
+	 * Optional fallback content emitted inside `<mc:Fallback>` for an inline `omml` run.
+	 * Consumers that do not advertise `a14` (such as LibreOffice Impress) render this fallback
+	 * inline in place of `<a14:m>`.
+	 * - Pass a `string` for a single styled `<a:r>` inheriting this run's styling.
+	 * - Pass `TextProps[]` for rich multi-run fallback (e.g. italics, bold, sub/superscripts, Cambria Math).
+	 * - When omitted, falls back to the run's `text` (if non-empty) or an empty `<a:r><a:rPr dirty="0"/><a:t/></a:r>`.
+	 */
+	ommlFallback?: string | TextProps[]
+	/**
+	 * Optional fallback picture (`<p:pic>`) wrapped alongside this text shape in a slide-level
+	 * `<mc:AlternateContent><mc:Choice Requires="a14"><p:sp>…</p:sp></mc:Choice><mc:Fallback><p:pic>…</p:pic></mc:Fallback></mc:AlternateContent>`.
+	 * Ideal for standalone display math: PowerPoint renders the native editable OMML `<p:sp>`,
+	 * while consumers that do not advertise `a14` (e.g. LibreOffice Impress) render the fallback picture
+	 * (including vector `<asvg:svgBlip>` when SVG `data`/`path` + `svgPngData` are supplied).
+	 * Omitted `x`/`y`/`w`/`h`/`rotate` inherit from the parent text shape.
+	 */
+	fallbackImage?: ImageProps
 
 	/**
 	 * Whether "Fit to Shape?" is enabled
@@ -3670,6 +3705,8 @@ export interface ISlideObject {
 	shape?: SHAPE_NAME
 	/** @internal group children (`p:grpSp`) */
 	_objects?: ISlideObject[]
+	/** @internal slide-level `<mc:Fallback><p:pic>…</p:pic></mc:Fallback>` image for text shapes with `options.fallbackImage` */
+	_fallbackImage?: ISlideObject
 	// zoom (MS-PPTX §2.9-§2.11)
 	/** zoom kind: slide | section | summary @internal */
 	zoomKind?: 'slide' | 'section' | 'summary'

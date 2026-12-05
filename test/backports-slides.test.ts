@@ -338,7 +338,7 @@ test('pitch-io: theme XML escaping, ea/cs fallback, custom name/fontSchemeName, 
 	assert.ok(theme.includes('<a:fontScheme name="Brand &quot;Sans&quot;">'))
 	assert.ok(theme.includes('<a:majorFont><a:latin typeface="A &amp; B Heading"/><a:ea typeface="A &amp; B Heading"/><a:cs typeface="A &amp; B Heading"/>'))
 	assert.ok(theme.includes('<a:minorFont><a:latin typeface="C &lt;D&gt; Body"/><a:ea typeface="C &lt;D&gt; Body"/><a:cs typeface="C &lt;D&gt; Body"/>'))
-	assert.ok(theme.includes('<a:dk1><a:sysClr val="windowText" lastClr="1A1A1A"/></a:dk1>'))
+	assert.ok(theme.includes('<a:dk1><a:srgbClr val="1A1A1A"/></a:dk1>'))
 	assert.ok(theme.includes('<a:accent1><a:srgbClr val="FF5A00"/></a:accent1>'))
 	assert.ok(theme.includes('<a:hlink><a:srgbClr val="0066CC"/></a:hlink>'))
 	// Untouched slots keep Office defaults

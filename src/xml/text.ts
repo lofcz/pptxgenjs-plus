@@ -353,10 +353,9 @@ export const P14_NS = 'http://schemas.microsoft.com/office/powerpoint/2010/main'
 export const P1710_NS = 'http://schemas.microsoft.com/office/powerpoint/2017/10/main'
 
 /**
- * Normalize caller-supplied OMML for PowerPoint.
- * - Ensures an `m:oMath` / `m:oMathPara` root (inner fragments are wrapped).
- * - Wraps in `<a14:m>` — PowerPoint silently drops bare `m:oMath` siblings of `a:r`.
- * @see MS-ODRAWXML Math / mc:AlternateContent; proven via PowerPoint 16 COM round-trip.
+ * Normalize caller-supplied OMML for PowerPoint (`[MS-ODRAWXML]` `CT_TextMath`).
+ * - Ensures `<m:oMathPara>` wrapping `<m:oMath>` inside `<a14:m>` (`CT_TextMath` allows only `m:oMathPara`).
+ * - Declares `xmlns:m` (and `xmlns:w` when `w:` elements appear) on `<m:oMathPara>`.
  */
 function normalizeOmml (omml: string): string {
 	// Control characters in math text (`<m:t>`) are a data defect, not a markup
@@ -371,17 +370,89 @@ function normalizeOmml (omml: string): string {
 		throw new Error(`ERROR: text run 'omml' option is not a well-formed XML fragment: ${problem}. Escape all '<', '&' in math text (e.g. <m:t>a&lt;b</m:t>).`)
 	}
 
-	// Already PowerPoint-wrapped
-	if (/^<a14:m[\s/>]/i.test(trimmed)) return trimmed
-
-	// Ensure oMath / oMathPara root
-	if (!/^<m:oMath[\s/>]/i.test(trimmed) && !/^<m:oMathPara[\s/>]/i.test(trimmed)) {
-		trimmed = `<m:oMath xmlns:m="${MATH_NS}" xmlns:w="${W_NS}">${trimmed}</m:oMath>`
-	} else if (!/xmlns:m=/i.test(trimmed.slice(0, 180))) {
-		trimmed = trimmed.replace(/^(<m:oMathPara|<m:oMath)/i, `$1 xmlns:m="${MATH_NS}" xmlns:w="${W_NS}"`)
+	// Unwrap pre-wrapped <a14:m> so we can still enforce <m:oMathPara> inside
+	if (/^<a14:m(?:\s[^>]*)?\/>$/i.test(trimmed)) return ''
+	const a14Match = /^<a14:m(?:\s[^>]*)?>([\s\S]*)<\/a14:m>$/i.exec(trimmed)
+	if (a14Match) {
+		trimmed = a14Match[1].trim()
+		if (!trimmed) return ''
 	}
 
-	return `<a14:m xmlns:a14="${A14_NS}">${trimmed}</a14:m>`
+	// Ensure <m:oMathPara> root (wrapping bare <m:oMath> or inner math fragments)
+	if (/^<m:oMathPara[\s/>]/i.test(trimmed)) {
+		const openTagEnd = trimmed.indexOf('>')
+		const openTag = openTagEnd >= 0 ? trimmed.slice(0, openTagEnd) : trimmed
+		let extraNs = ''
+		if (!/\bxmlns:m=/i.test(openTag)) extraNs += ` xmlns:m="${MATH_NS}"`
+		if (!/\bxmlns:w=/i.test(openTag) && /\bw:/i.test(trimmed)) extraNs += ` xmlns:w="${W_NS}"`
+		if (extraNs) {
+			trimmed = trimmed.replace(/^<m:oMathPara/i, `<m:oMathPara${extraNs}`)
+		}
+	} else {
+		const innerMath = /^<m:oMath[\s/>]/i.test(trimmed) ? trimmed : `<m:oMath>${trimmed}</m:oMath>`
+		const needsW = /\bw:/i.test(innerMath) && !/\bxmlns:w=/i.test(innerMath.slice(0, 180))
+		trimmed = `<m:oMathPara xmlns:m="${MATH_NS}"${needsW ? ` xmlns:w="${W_NS}"` : ''}>${innerMath}</m:oMathPara>`
+	}
+
+	return `<a14:m>${trimmed}</a14:m>`
+}
+
+const OMML_FALLBACK_INHERITED_KEYS = [
+	'lang',
+	'color',
+	'fontSize',
+	'fontFace',
+	'fontFaceEa',
+	'fontFaceCs',
+	'fontFaceSym',
+	'bold',
+	'italic',
+	'transparency',
+] as const
+
+const EMPTY_OMML_FALLBACK = '<a:r><a:rPr dirty="0"/><a:t/></a:r>'
+
+/**
+ * Build `<mc:Fallback>` run XML for an inline `omml` run so consumers that do not advertise `a14`
+ * (e.g. LibreOffice Impress) render readable inline text instead of dropping the equation.
+ */
+function genXmlOmmlFallback (textObj: TextProps): string {
+	const opts: TextPropsOptions = textObj.options ?? {}
+	const fallback = opts.ommlFallback
+
+	if (Array.isArray(fallback)) {
+		const runsXml = fallback
+			.map(fbRun => {
+				const merged: TextPropsOptions = { ...(fbRun.options ?? {}) }
+				delete merged.omml
+				delete merged.ommlFallback
+				delete merged.fallbackImage
+				for (const key of OMML_FALLBACK_INHERITED_KEYS) {
+					if (merged[key] === undefined && opts[key] !== undefined) {
+						;(merged as Record<string, unknown>)[key] = opts[key]
+					}
+				}
+				return genXmlTextRun({ text: fbRun.text, options: merged })
+			})
+			.filter(Boolean)
+			.join('')
+		return runsXml || EMPTY_OMML_FALLBACK
+	}
+
+	const fallbackText =
+		typeof fallback === 'string' && fallback.length > 0
+			? fallback
+			: (typeof textObj.text === 'string' && textObj.text.length > 0 ? textObj.text : '')
+
+	if (fallbackText) {
+		const runOpts: TextPropsOptions = { ...opts }
+		delete runOpts.omml
+		delete runOpts.ommlFallback
+		delete runOpts.fallbackImage
+		return `<a:r>${genXmlTextRunProperties(runOpts, false)}<a:t>${encodeXmlEntities(fallbackText)}</a:t></a:r>`
+	}
+
+	return EMPTY_OMML_FALLBACK
 }
 
 /**
@@ -401,10 +472,18 @@ export function textRunsHaveOmml (text: TextProps[] | string | undefined): boole
 }
 
 function genXmlTextRun (textObj: TextProps): string {
-	// Native Office Math run — editable in PowerPoint (not an image).
+	// Native Office Math run — wrapped in spec-valid MCE AlternateContent so PowerPoint renders
+	// editable `<a14:m><m:oMathPara>…</m:oMathPara></a14:m>` and consumers without `a14` render `<mc:Fallback>`.
 	const omml = textObj.options?.omml
 	if (typeof omml === 'string' && omml.trim()) {
-		return normalizeOmml(omml)
+		const normalized = normalizeOmml(omml)
+		if (!normalized) return ''
+		return (
+			'<mc:AlternateContent>' +
+			`<mc:Choice Requires="a14">${normalized}</mc:Choice>` +
+			`<mc:Fallback>${genXmlOmmlFallback(textObj)}</mc:Fallback>` +
+			'</mc:AlternateContent>'
+		)
 	}
 
 	// NOTE: Dont create full rPr runProps for empty [lineBreak] runs
@@ -522,14 +601,22 @@ function genXmlBodyProperties (slideObject: ISlideObject | TableCell): string {
 		if (slideObject.options.fit) {
 			// NOTE: Use of '<a:noAutofit/>' instead of '' causes issues in PPT-2013!
 			if (slideObject.options.fit === 'none') bodyProperties += ''
-			// NOTE: Shrink does not work automatically - PowerPoint calculates the `fontScale` value dynamically upon resize
-			else if (slideObject.options.fit === 'shrink') bodyProperties += '<a:normAutofit/>'
-			// Object form: explicit fontScale/lnSpcReduction percentages (ECMA-376 §5.1.5.1.3, issue #1199).
-			// Values are 0-100%; normAutofit stores 1000ths of a percent (100000 = 100%).
-			else if (typeof slideObject.options.fit === 'object' && slideObject.options.fit?.type === 'shrink') {
-				const fs = slideObject.options.fit.fontScale
-				const ls = slideObject.options.fit.lnSpcReduction
-				bodyProperties += `<a:normAutofit${typeof fs === 'number' ? ` fontScale="${Math.round(fs * 1000)}"` : ''}${typeof ls === 'number' ? ` lnSpcReduction="${Math.round(ls * 1000)}"` : ''}/>`
+			else if (
+				slideObject.options.fit === 'shrink' ||
+				(typeof slideObject.options.fit === 'object' && slideObject.options.fit?.type === 'shrink')
+			) {
+				// ECMA-376 §5.1.5.1.3 CT_TextNormalAutofit: fontScale (1..100% -> 1000..100000)
+				// and lnSpcReduction (0..100% -> 0..100000) in 1000ths of a percent.
+				const fitObj = typeof slideObject.options.fit === 'object' ? slideObject.options.fit : undefined
+				const fs = typeof fitObj?.fontScale === 'number' ? fitObj.fontScale : slideObject.options.fontScale
+				const ls = typeof fitObj?.lnSpcReduction === 'number' ? fitObj.lnSpcReduction : slideObject.options.lnSpcReduction
+				const fsAttr = typeof fs === 'number' && Number.isFinite(fs)
+					? ` fontScale="${clampInt(Math.round(fs * 1000), 1000, 100000)}"`
+					: ''
+				const lsAttr = typeof ls === 'number' && Number.isFinite(ls)
+					? ` lnSpcReduction="${clampInt(Math.round(ls * 1000), 0, 100000)}"`
+					: ''
+				bodyProperties += `<a:normAutofit${fsAttr}${lsAttr}/>`
 			}
 			else if (slideObject.options.fit === 'resize') bodyProperties += '<a:spAutoFit/>'
 		}
@@ -639,6 +726,7 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 			delete runOpts.shadow
 			delete runOpts.fillOverlay
 			delete runOpts.effectDag
+			delete runOpts.fallbackImage
 			itext.options = runOpts
 		}
 		if (idx === 0 && itext.options && !itext.options.bullet && opts.bullet) itext.options.bullet = opts.bullet
@@ -758,8 +846,8 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 				// if (textOpts.hyperlink && key === 'color') null
 				// NOTE: This loop will pick up unecessary keys (`x`, etc.), but it doesnt hurt anything
 				// `glow` / softEdge / reflection belong on the shape effectLst (not per-run), unless set on the run itself
-				// `omml` is a run-level math payload — inheriting it would replace sibling plain-text runs
-				if (key === 'glow' || key === 'softEdge' || key === 'reflection' || key === 'shadow' || key === 'blur' || key === 'fillOverlay' || key === 'effectDag' || key === 'omml') return
+				// `omml` / `ommlFallback` / `fallbackImage` must not inherit from shape options onto sibling plain-text runs
+				if (key === 'glow' || key === 'softEdge' || key === 'reflection' || key === 'shadow' || key === 'blur' || key === 'fillOverlay' || key === 'effectDag' || key === 'omml' || key === 'ommlFallback' || key === 'fallbackImage') return
 				if (key !== 'bullet' && textOpts[key] === undefined) textOpts[key] = val
 			})
 

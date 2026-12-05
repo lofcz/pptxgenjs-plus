@@ -634,7 +634,7 @@ function resolveObjectImageFills (target: PresSlide | SlideLayout, options: { fi
 	if (options.fillOverlay?.fill) resolveImageFill(target, options.fillOverlay.fill)
 }
 
-export function addImageDefinition(target: PresSlide | SlideLayout, opt: ImageProps): void {
+function buildImageSlideObject(target: PresSlide | SlideLayout, opt: ImageProps): ISlideObject | undefined {
 	if (opt.fillOverlay?.fill) resolveImageFill(target, opt.fillOverlay.fill)
 	const newObject: ISlideObject = {
 		_type: SLIDE_OBJECT_TYPES.image,
@@ -659,16 +659,16 @@ export function addImageDefinition(target: PresSlide | SlideLayout, opt: ImagePr
 	// REALITY-CHECK:
 	if (!strImagePath && !strImageData) {
 		console.error('ERROR: addImage() requires either \'data\' or \'path\' parameter!')
-		return
+		return undefined
 	} else if (strImagePath && typeof strImagePath !== 'string') {
 		console.error(`ERROR: addImage() 'path' should be a string, ex: {path:'/img/sample.png'} - you sent ${String(strImagePath)}`)
-		return
+		return undefined
 	} else if (strImageData && typeof strImageData !== 'string') {
 		console.error(`ERROR: addImage() 'data' should be a string, ex: {data:'image/png;base64,NMP[...]'} - you sent ${String(strImageData)}`)
-		return
+		return undefined
 	} else if (strImageData && typeof strImageData === 'string' && !strImageData.toLowerCase().includes('base64,')) {
 		console.error('ERROR: Image `data` value lacks a base64 header! Ex: \'image/png;base64,NMP[...]\')')
-		return
+		return undefined
 	}
 
 	// STEP 1: Set extension
@@ -702,6 +702,7 @@ export function addImageDefinition(target: PresSlide | SlideLayout, opt: ImagePr
 		rounding: typeof opt.rounding === 'boolean' ? opt.rounding : false,
 		rectRadius: opt.rectRadius,
 		sizing: sizing ?? undefined,
+		crop: opt.crop,
 		placeholder: opt.placeholder,
 		rotate: opt.rotate || 0,
 		flipV: opt.flipV || false,
@@ -821,8 +822,12 @@ export function addImageDefinition(target: PresSlide | SlideLayout, opt: ImagePr
 		newObject.hyperlinkHover = opt.hyperlinkHover
 	}
 
-	// STEP 6: Add object to slide
-	target._slideObjects.push(newObject)
+	return newObject
+}
+
+export function addImageDefinition(target: PresSlide | SlideLayout, opt: ImageProps): void {
+	const newObject = buildImageSlideObject(target, opt)
+	if (newObject) target._slideObjects.push(newObject)
 }
 
 /**
@@ -1763,6 +1768,7 @@ export function addTableDefinition(
  */
 export function addTextDefinition(target: PresSlide | SlideLayout, text: TextProps[], opts: TextPropsOptions, isPlaceholder: boolean): void {
 	resolveObjectImageFills(target, opts)
+	const rawObjectName = opts?.objectName
 	const newObject: ISlideObject = {
 		_type: isPlaceholder ? SLIDE_OBJECT_TYPES.placeholder : SLIDE_OBJECT_TYPES.text,
 		shape: (opts?.shape) || SHAPE_TYPE.RECTANGLE,
@@ -1917,6 +1923,26 @@ export function addTextDefinition(target: PresSlide | SlideLayout, text: TextPro
 		if (item.options?.hyperlink?.sound) resolveHyperlinkRels(target, item.options.hyperlink)
 		resolveBulletImage(target, item.options)
 	})
+
+	// STEP 4: Optional slide-level `<mc:Fallback><p:pic>` image (e.g. display math SVG/PNG fallback).
+	// Register media/relationships via the normal image pipeline without adding a second top-level slide object.
+	if (opts?.fallbackImage && !isPlaceholder) {
+		const rawBaseName = rawObjectName ?? `Text ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.text).length}`
+		const fbOpt: ImageProps = {
+			...opts.fallbackImage,
+			x: opts.fallbackImage.x ?? newObject.options.x,
+			y: opts.fallbackImage.y ?? newObject.options.y,
+			w: opts.fallbackImage.w ?? newObject.options.w,
+			h: opts.fallbackImage.h ?? newObject.options.h,
+			rotate: opts.fallbackImage.rotate ?? newObject.options.rotate,
+			altText: opts.fallbackImage.altText ?? newObject.options.altText,
+			objectName: opts.fallbackImage.objectName ?? `${rawBaseName} Fallback`,
+		}
+		const fallbackObj = buildImageSlideObject(target, fbOpt)
+		if (fallbackObj) {
+			newObject._fallbackImage = fallbackObj
+		}
+	}
 
 	// LAST: Add object to Slide
 	target._slideObjects.push(newObject)

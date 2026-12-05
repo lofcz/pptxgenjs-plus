@@ -62,6 +62,7 @@ function cloneTextRunOpts (options?: TextPropsOptions): TextPropsOptions | undef
 	delete runOpts.blur
 	delete runOpts.fillOverlay
 	delete runOpts.effectDag
+	delete runOpts.fallbackImage
 	return runOpts
 }
 

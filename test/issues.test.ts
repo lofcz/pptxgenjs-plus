@@ -1019,10 +1019,10 @@ test('OMML: text runs with options.omml emit a14:m + m:oMath (PowerPoint-require
 	assert.ok(xml.includes('<a:t>Speed: </a:t>'), 'surrounding plain text missing')
 	assert.ok(xml.includes('<a:t> trailing</a:t>'), 'trailing plain text missing')
 	assert.ok(xml.includes('txBox="1"'), 'math text shape should be a text box')
-	// Mixed inline: plain | math | plain in the same paragraph
+	// Mixed inline: plain | math (MCE AlternateContent) | plain in the same paragraph
 	assert.ok(
-		/<a:t>Speed: <\/a:t><\/a:r><a14:m[\s\S]*?<\/a14:m><a:r>[\s\S]*?<a:t> trailing<\/a:t>/.test(xml),
-		'inline math must interleave with plain text runs in one paragraph',
+		/<a:t>Speed: <\/a:t><\/a:r><mc:AlternateContent><mc:Choice Requires="a14"><a14:m><m:oMathPara[\s\S]*?<\/m:oMathPara><\/a14:m><\/mc:Choice><mc:Fallback>[\s\S]*?<\/mc:Fallback><\/mc:AlternateContent><a:r>[\s\S]*?<a:t> trailing<\/a:t>/.test(xml),
+		'inline math must interleave with plain text runs in one paragraph wrapped in MCE AlternateContent',
 	)
 })
 
@@ -1701,7 +1701,7 @@ test('rafalBujok/define_color_theme: theme.themeColors writes clrScheme + Modifi
 	const theme = await readPart(zip, 'ppt/theme/theme1.xml')
 	assert.ok(theme.includes('name="Custom Theme"'), 'custom theme name')
 	assert.ok(theme.includes('<a:accent1><a:srgbClr val="0B5FFF"/></a:accent1>'), 'accent1 from themeColors')
-	assert.ok(theme.includes('<a:dk1><a:sysClr val="windowText" lastClr="1B1B1B"/></a:dk1>'), 'dk1 lastClr')
+	assert.ok(theme.includes('<a:dk1><a:srgbClr val="1B1B1B"/></a:dk1>'), 'custom dk1 uses srgbClr')
 
 	const slideXml = await readPart(zip, 'ppt/slides/slide1.xml')
 	assert.ok(
@@ -4226,8 +4226,8 @@ test('Align: inline runs omitting options.align (including inline OMML) stay in 
 		assert.equal(paras.length, 1, `box ${idx} should have 1 <a:p>, got ${paras.length}: ${txBodies[idx]}`)
 		assert.ok(paras[0].includes(`algn="${expectedAlign}"`), `box ${idx} expected algn="${expectedAlign}"`)
 		assert.ok(
-			/<a:t>[^<]+<\/a:t><\/a:r><a14:m[\s\S]*?<\/a14:m><a:r>[\s\S]*?<a:t>[^<]+<\/a:t>/.test(paras[0]),
-			`box ${idx} should keep text + a14:m + text inline in one paragraph`,
+			/<a:t>[^<]+<\/a:t><\/a:r><mc:AlternateContent><mc:Choice Requires="a14"><a14:m[\s\S]*?<\/a14:m><\/mc:Choice><mc:Fallback>[\s\S]*?<\/mc:Fallback><\/mc:AlternateContent><a:r>[\s\S]*?<a:t>[^<]+<\/a:t>/.test(paras[0]),
+			`box ${idx} should keep text + MCE a14:m + text inline in one paragraph`,
 		)
 	}
 })
@@ -4256,10 +4256,10 @@ test('softBreakBefore: emits <a:br/> inside the same <a:p> for both plain text a
 	assert.equal(paras.length, 1, `expected 1 <a:p> with soft breaks, got ${paras.length}: ${xml}`)
 	assert.equal((paras[0].match(/<a:br\/>/g) || []).length, 2, 'expected two <a:br/> soft breaks in the same paragraph')
 	assert.ok(
-		/<a:t>First line<\/a:t><\/a:r><a:br\/><a:r>[\s\S]*?<a:t>Second line<\/a:t><\/a:r><a:br\/><a14:m[\s\S]*?<\/a14:m><a:r>[\s\S]*?<a:t> after math<\/a:t>/.test(
+		/<a:t>First line<\/a:t><\/a:r><a:br\/><a:r>[\s\S]*?<a:t>Second line<\/a:t><\/a:r><a:br\/><mc:AlternateContent><mc:Choice Requires="a14"><a14:m[\s\S]*?<\/a14:m><\/mc:Choice><mc:Fallback>[\s\S]*?<\/mc:Fallback><\/mc:AlternateContent><a:r>[\s\S]*?<a:t> after math<\/a:t>/.test(
 			paras[0],
 		),
-		`expected <a:br/> before plain text and before <a14:m>: ${paras[0]}`,
+		`expected <a:br/> before plain text and before MCE <a14:m>: ${paras[0]}`,
 	)
 })
 

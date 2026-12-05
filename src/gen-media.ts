@@ -3,7 +3,7 @@
  */
 
 import { IMG_BROKEN, SLIDE_OBJECT_TYPES } from './core-enums'
-import { PresSlide, SlideLayout, ISlideRelMedia, MediaOnError } from './core-interfaces'
+import { PresSlide, SlideLayout, ISlideObject, ISlideRelMedia, MediaOnError } from './core-interfaces'
 
 export type EncodeMediaOptions = {
 	/** Default `'throw'` matches the historical export policy. */
@@ -182,8 +182,15 @@ export function applyNaturalImageSizes(layout: PresSlide | SlideLayout): void {
 	// before slide/layout `.rels` and zip parts are emitted.
 	dedupeSlideMediaRels(layout)
 
-	layout._slideObjects
-		.filter(obj => obj._type === SLIDE_OBJECT_TYPES.image && obj.options?._sizeFromImage)
+	const imageObjects: ISlideObject[] = []
+	for (const obj of layout._slideObjects) {
+		if (obj._type === SLIDE_OBJECT_TYPES.image && obj.options?._sizeFromImage) imageObjects.push(obj)
+		if (obj._fallbackImage?._type === SLIDE_OBJECT_TYPES.image && obj._fallbackImage.options?._sizeFromImage) {
+			imageObjects.push(obj._fallbackImage)
+		}
+	}
+
+	imageObjects
 		.forEach(obj => {
 			const strData = layout._relsMedia.find(rel => rel.rId === obj.imageRid)?.data
 			if (!obj.options || typeof strData !== 'string' || !strData || strData === IMG_BROKEN) return
