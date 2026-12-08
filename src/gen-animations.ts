@@ -2384,6 +2384,9 @@ export function createTimingXml(animations: SlideObjectAnimation[], mediaPlaybac
 		return ''
 	}
 
+	const autoplayEntries = hasMedia ? mediaPlayback.filter(entry => entry.autoplay) : []
+	const hasAutoplay = autoplayEntries.length > 0
+
 	// Group animations by trigger type
 	const groups = hasAnims ? groupAnimationsByTrigger(animations) : []
 
@@ -2395,13 +2398,61 @@ export function createTimingXml(animations: SlideObjectAnimation[], mediaPlaybac
 
 	let nodeId = 2
 
-	// Object-animation main sequence. Omitted entirely when the slide only has media
-	// playback nodes (matches PowerPoint / python-pptx media-only timing trees).
-	if (hasAnims) {
+	// Main sequence is needed for object animations and/or autoplaying media.
+	// PowerPoint and Keynote start media automatically via a `mainSeq`
+	// `<p:cmd type="call" cmd="playFrom(0.0)">` (`presetClass="mediacall"`), while
+	// `<p:cMediaNode>` keeps `delay="indefinite"`. Omitted for click-to-play media.
+	if (hasAnims || hasAutoplay) {
+		const mainSeqId = nodeId
 		xml += '<p:seq concurrent="1" nextAc="seek">'
-		xml += `<p:cTn id="${nodeId}" dur="indefinite" nodeType="mainSeq">`
+		xml += `<p:cTn id="${mainSeqId}" dur="indefinite" nodeType="mainSeq">`
 		xml += '<p:childTnLst>'
 		nodeId++
+
+		// Autoplaying media starts immediately on slide entry via `playFrom(0.0)`
+		// (ECMA-376 §19.5.24 `CT_TLCommandBehavior`, `presetClass="mediacall"`).
+		if (hasAutoplay) {
+			xml += '<p:par>'
+			xml += `<p:cTn id="${nodeId}" fill="hold">`
+			xml += `<p:stCondLst><p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="${mainSeqId}"/></p:cond></p:stCondLst>`
+			xml += '<p:childTnLst>'
+			nodeId++
+
+			xml += '<p:par>'
+			xml += `<p:cTn id="${nodeId}" fill="hold">`
+			xml += '<p:stCondLst><p:cond delay="0"/></p:stCondLst>'
+			xml += '<p:childTnLst>'
+			nodeId++
+
+			autoplayEntries.forEach((entry, idx) => {
+				const triggerType = idx === 0 ? 'afterEffect' : 'withEffect'
+				xml += '<p:par>'
+				xml += `<p:cTn id="${nodeId}" presetID="1" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="${triggerType}">`
+				xml += '<p:stCondLst><p:cond delay="0"/></p:stCondLst>'
+				xml += '<p:childTnLst>'
+				nodeId++
+
+				xml += '<p:cmd type="call" cmd="playFrom(0.0)">'
+				xml += '<p:cBhvr>'
+				xml += `<p:cTn id="${nodeId}" fill="hold"/>`
+				xml += `<p:tgtEl><p:spTgt spid="${entry.spid}"/></p:tgtEl>`
+				xml += '</p:cBhvr>'
+				xml += '</p:cmd>'
+				nodeId++
+
+				xml += '</p:childTnLst>'
+				xml += '</p:cTn>'
+				xml += '</p:par>'
+			})
+
+			xml += '</p:childTnLst>'
+			xml += '</p:cTn>'
+			xml += '</p:par>'
+
+			xml += '</p:childTnLst>'
+			xml += '</p:cTn>'
+			xml += '</p:par>'
+		}
 
 		let cumulativeDelay = 0 // Track cumulative delay for afterPrevious animations
 
@@ -2540,11 +2591,12 @@ export interface MediaPlaybackEntry {
  * </p:video>
  * ```
  *
- * Defaults (omitted/`false`): delay="indefinite", no repeatCount, no fullScrn, no mute.
+ * Defaults (omitted/`false`): click-to-play (`delay="indefinite"`), no repeatCount, no fullScrn, no mute.
  * Invalid (rejected in addMedia, not silently dropped): fullScreen on audio; any of the
  * four options on type "online".
  *
- * - autoplay → start condition `delay="0"` (else `delay="indefinite"`, i.e. on click)
+ * - autoplay → triggered via `mainSeq` `<p:cmd type="call" cmd="playFrom(0.0)">` (`presetClass="mediacall"`);
+ *              the `<p:cMediaNode>` itself keeps `delay="indefinite"` to match PowerPoint's native timing tree
  * - loop     → `repeatCount="indefinite"` on the media node's `cTn`
  * - fullScreen → `fullScrn="1"` on `<p:video>` (video only)
  * - mute     → `mute="1"` on `<p:cMediaNode>`
@@ -2554,7 +2606,6 @@ export function genMediaPlaybackXml(entries: MediaPlaybackEntry[], startNodeId: 
 	let xml = ''
 
 	entries.forEach(entry => {
-		const delay = entry.autoplay ? '0' : 'indefinite'
 		const repeat = entry.loop ? ' repeatCount="indefinite"' : ''
 		const mute = entry.mute ? ' mute="1"' : ''
 		const tag = entry.kind === 'audio' ? 'p:audio' : 'p:video'
@@ -2564,7 +2615,7 @@ export function genMediaPlaybackXml(entries: MediaPlaybackEntry[], startNodeId: 
 		xml += `<${tag}${fullScrn}${narration}>`
 		xml += `<p:cMediaNode vol="80000"${mute}>`
 		xml += `<p:cTn id="${nodeId}" fill="hold" display="0"${repeat}>`
-		xml += `<p:stCondLst><p:cond delay="${delay}"/></p:stCondLst>`
+		xml += '<p:stCondLst><p:cond delay="indefinite"/></p:stCondLst>'
 		xml += '</p:cTn>'
 		xml += `<p:tgtEl><p:spTgt spid="${entry.spid}"/></p:tgtEl>`
 		xml += '</p:cMediaNode>'

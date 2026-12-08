@@ -2285,18 +2285,26 @@ test('#gap7: media autoplay/loop/fullScreen/mute emit timing-tree media nodes', 
 	const slideXml = await readPart(await writeZip(pptx), 'ppt/slides/slide1.xml')
 	// Timing tree exists because of the playback entries.
 	assert.ok(slideXml.includes('<p:timing>'), 'no timing tree')
-	// Media nodes are direct children of tmRoot childTnLst (no wrapping <p:par>, no mainSeq for media-only).
-	assert.ok(!slideXml.includes('nodeType="mainSeq"'), 'media-only slide must not emit empty mainSeq')
+	// Autoplay media emits a mainSeq with `playFrom(0.0)` mediacall commands (PowerPoint/Keynote autoplay shape)
+	// and does not emit an empty bldLst when there are no object animations.
+	assert.ok(slideXml.includes('nodeType="mainSeq"'), 'autoplay media must emit mainSeq for playFrom(0.0)')
 	assert.ok(!slideXml.includes('<p:bldLst>'), 'media-only slide must not emit empty bldLst')
-	// Audio node: autoplay → cond delay="0"; loop → repeatCount="indefinite" on cTn (python-pptx shape).
+	const playCmds = [...slideXml.matchAll(/<p:cmd type="call" cmd="playFrom\(0\.0\)"><p:cBhvr><p:cTn id="\d+" fill="hold"\/><p:tgtEl><p:spTgt spid="(\d+)"\/><\/p:tgtEl><\/p:cBhvr><\/p:cmd>/g)]
+	assert.equal(playCmds.length, 2, `expected 2 playFrom(0.0) commands, got ${playCmds.length}`)
+	assert.ok(slideXml.includes('presetID="1" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="afterEffect"'), 'first autoplay media must use afterEffect mediacall')
+	assert.ok(slideXml.includes('presetID="1" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="withEffect"'), 'subsequent autoplay media must use withEffect mediacall')
+	// Every p:cTn id in the timing tree must be unique.
+	const cTnIds = [...slideXml.matchAll(/<p:cTn id="(\d+)"/g)].map(m => m[1])
+	assert.equal(new Set(cTnIds).size, cTnIds.length, `duplicate p:cTn ids: ${cTnIds.join(', ')}`)
+	// Audio node: loop → repeatCount="indefinite" on cTn; delay="indefinite" because playFrom(0.0) triggers it.
 	assert.ok(slideXml.includes('<p:audio>'), 'no audio media node')
 	assert.ok(
-		/<p:audio><p:cMediaNode vol="80000"><p:cTn id="\d+" fill="hold" display="0" repeatCount="indefinite"><p:stCondLst><p:cond delay="0"\/>/.test(slideXml),
+		/<p:audio><p:cMediaNode vol="80000"><p:cTn id="\d+" fill="hold" display="0" repeatCount="indefinite"><p:stCondLst><p:cond delay="indefinite"\/>/.test(slideXml),
 		`audio autoplay+loop shape wrong: ${/<p:audio>[\s\S]*?<\/p:audio>/.exec(slideXml)?.[0]}`
 	)
-	// Video node: fullScrn + mute + autoplay.
+	// Video node: fullScrn + mute; delay="indefinite" because playFrom(0.0) triggers it.
 	assert.ok(
-		/<p:video fullScrn="1"><p:cMediaNode vol="80000" mute="1"><p:cTn id="\d+" fill="hold" display="0"><p:stCondLst><p:cond delay="0"\/>/.test(slideXml),
+		/<p:video fullScrn="1"><p:cMediaNode vol="80000" mute="1"><p:cTn id="\d+" fill="hold" display="0"><p:stCondLst><p:cond delay="indefinite"\/>/.test(slideXml),
 		`video fullScrn/mute/autoplay wrong: ${/<p:video[\s\S]*?<\/p:video>/.exec(slideXml)?.[0]}`
 	)
 	// Plain media shape: only the two flagged shapes get media nodes.
@@ -2343,6 +2351,7 @@ test('#gap7d: loop/mute without autoplay emit click-to-play delay', async () => 
 	pptx.addSlide().addMedia({ type: 'video', data: TINY_AUDIO, x: 1, y: 1, w: 2, h: 1.5, loop: true, mute: true })
 
 	const slideXml = await readPart(await writeZip(pptx), 'ppt/slides/slide1.xml')
+	assert.ok(!slideXml.includes('nodeType="mainSeq"'), 'click-to-play media must not emit mainSeq')
 	assert.ok(
 		/<p:video><p:cMediaNode vol="80000" mute="1"><p:cTn id="\d+" fill="hold" display="0" repeatCount="indefinite"><p:stCondLst><p:cond delay="indefinite"\/>/.test(slideXml),
 		`click-to-play loop+mute shape wrong: ${/<p:video[\s\S]*?<\/p:video>/.exec(slideXml)?.[0]}`

@@ -1801,8 +1801,9 @@ export interface MediaProps extends PositionProps, DataOrPathProps, ObjectNamePr
 	isNarration?: boolean
 	/**
 	 * Start playing the media automatically when the slide is shown (no click needed).
-	 * Implemented via the slide timing tree (`p:timing`) as a `p:video`/`p:audio` media node
-	 * whose start condition has `delay="0"` (ECMA-376 §19.5 `CT_TLMediaNode` / MS-PPTX §2.3.3).
+	 * Implemented via the slide timing tree (`p:timing`) as a `mainSeq` `playFrom(0.0)`
+	 * `mediacall` command (ECMA-376 §19.5.24 `CT_TLCommandBehavior`) paired with a
+	 * `p:video`/`p:audio` media node (`CT_TLMediaNode` / MS-PPTX §2.3.3).
 	 *
 	 * Playback options (`autoplay`, `loop`, `fullScreen`, `mute`) are additive. Omitted/`false`
 	 * is the default: click-to-play (`delay="indefinite"`), play once, windowed, unmuted.
